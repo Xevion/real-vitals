@@ -1,0 +1,30 @@
+# Copy to ~/.config/real-vitals/config.toml. Reload with the daemon's
+# ReloadConfig D-Bus method instead of restarting the service.
+
+[cpu]
+interval_ms = 100              # sample cadence
+history_retention_secs = 60    # sparkline window
+change_threshold_percent = 1.0 # minimum delta before a PropertiesChanged signal fires
+
+[memory]
+interval_ms = 100
+history_retention_secs = 60
+change_threshold_bytes = 1_048_576 # 1 MiB
+
+[network]
+mode = "auto"           # "auto" excludes docker0/veth*/br-*/virbr*/tun*/tap*; "allowlist" uses `interfaces` below
+interfaces = []          # only used when mode = "allowlist"
+interval_ms = 200
+history_retention_secs = 60
+change_threshold_bps = 1024 # 1 KiB/s
+
+[disk]
+mode = "auto"            # "auto" tracks every real block-device mount; "explicit" uses `mounts` below
+mounts = []               # only used when mode = "explicit", e.g. ["/", "/mnt/storage"]
+capacity_interval_secs = 5
+capacity_retention_secs = 1800          # 30 minutes
+capacity_change_threshold_bytes = 1_048_576 # 1 MiB
+throughput_interval_ms = 200
+throughput_retention_secs = 60
+throughput_change_threshold_bps = 65536 # 64 KiB/s
+display = "free_gib"     # "free_gib" | "used_gib" | "percent" — how the extension renders capacity

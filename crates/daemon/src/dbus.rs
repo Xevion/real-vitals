@@ -1,0 +1,116 @@
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use tokio::sync::{Mutex, watch};
+use zbus::object_server::SignalEmitter;
+
+use crate::config::{self, Config};
+use crate::history::HistoryStore;
+
+pub const SERVICE_NAME: &str = "org.xevion.RealVitals";
+pub const OBJECT_PATH: &str = "/org/xevion/RealVitals";
+
+/// rx_bytes_per_sec, tx_bytes_per_sec
+pub type NetStats = (u64, u64);
+/// free_bytes, total_bytes
+pub type DiskCapacityStats = (u64, u64);
+
+pub struct Vitals {
+    pub cpu_percent: f64,
+    pub mem_used_bytes: u64,
+    pub mem_total_bytes: u64,
+    pub net_interfaces: HashMap<String, NetStats>,
+    pub disk_capacity: HashMap<String, DiskCapacityStats>,
+    pub disk_throughput: HashMap<String, u64>,
+    pub history: Arc<Mutex<HistoryStore>>,
+    pub config_path: PathBuf,
+    pub config_tx: watch::Sender<Config>,
+}
+
+impl Vitals {
+    pub fn new(history: Arc<Mutex<HistoryStore>>, config_path: PathBuf, config_tx: watch::Sender<Config>) -> Self {
+        Self {
+            cpu_percent: 0.0,
+            mem_used_bytes: 0,
+            mem_total_bytes: 0,
+            net_interfaces: HashMap::new(),
+            disk_capacity: HashMap::new(),
+            disk_throughput: HashMap::new(),
+            history,
+            config_path,
+            config_tx,
+        }
+    }
+}
+
+#[zbus::interface(name = "org.xevion.RealVitals1")]
+impl Vitals {
+    #[zbus(property)]
+    fn cpu_percent(&self) -> f64 {
+        self.cpu_percent
+    }
+
+    #[zbus(property)]
+    fn mem_used_bytes(&self) -> u64 {
+        self.mem_used_bytes
+    }
+
+    #[zbus(property)]
+    fn mem_total_bytes(&self) -> u64 {
+        self.mem_total_bytes
+    }
+
+    /// Initial-state snapshot only; per-interface deltas arrive via NetChanged.
+    #[zbus(property)]
+    fn net_interfaces(&self) -> HashMap<String, NetStats> {
+        self.net_interfaces.clone()
+    }
+
+    /// Initial-state snapshot only; per-mount deltas arrive via DiskCapacityChanged.
+    #[zbus(property)]
+    fn disk_capacity(&self) -> HashMap<String, DiskCapacityStats> {
+        self.disk_capacity.clone()
+    }
+
+    /// Initial-state snapshot only; per-mount deltas arrive via DiskThroughputChanged.
+    #[zbus(property)]
+    fn disk_throughput(&self) -> HashMap<String, u64> {
+        self.disk_throughput.clone()
+    }
+
+    #[zbus(signal)]
+    pub async fn net_changed(emitter: &SignalEmitter<'_>, iface: String, rx_bps: u64, tx_bps: u64) -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    pub async fn net_interface_added(emitter: &SignalEmitter<'_>, iface: String) -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    pub async fn net_interface_removed(emitter: &SignalEmitter<'_>, iface: String) -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    pub async fn disk_capacity_updated(emitter: &SignalEmitter<'_>, mount: String, free_bytes: u64, total_bytes: u64) -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    pub async fn disk_throughput_updated(emitter: &SignalEmitter<'_>, mount: String, io_bps: u64) -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    pub async fn disk_mount_added(emitter: &SignalEmitter<'_>, mount: String) -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    pub async fn disk_mount_removed(emitter: &SignalEmitter<'_>, mount: String) -> zbus::Result<()>;
+
+    /// Returns (timestamp, value) samples for the given category/key sparkline.
+    /// category is one of: cpu, memory, net, disk_capacity, disk_throughput.
+    async fn get_history(&self, category: String, key: String) -> Vec<(u64, f64)> {
+        self.history.lock().await.get(&category, &key)
+    }
+
+    async fn reload_config(&self) -> zbus::fdo::Result<()> {
+        let new_config = config::load(&self.config_path)
+            .map_err(|e| zbus::fdo::Error::Failed(format!("failed to reload config: {e}")))?;
+        self.config_tx
+            .send(new_config)
+            .map_err(|_| zbus::fdo::Error::Failed("config watch channel closed".to_string()))
+    }
+}

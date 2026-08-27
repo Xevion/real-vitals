@@ -1,0 +1,13 @@
+[Unit]
+Description=real-vitals system metrics daemon
+After=graphical-session.target
+
+[Service]
+Type=dbus
+BusName=org.xevion.RealVitals
+ExecStart=%h/.local/bin/real-vitalsd
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target

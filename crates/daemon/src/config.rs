@@ -1,0 +1,142 @@
+use std::path::{Path, PathBuf};
+
+use figment::Figment;
+use figment::providers::{Env, Format, Toml};
+use serde::Deserialize;
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(default)]
+pub struct Config {
+    pub cpu: CpuConfig,
+    pub memory: MemoryConfig,
+    pub network: NetworkConfig,
+    pub disk: DiskConfig,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct CpuConfig {
+    pub interval_ms: u64,
+    pub history_retention_secs: u64,
+    pub change_threshold_percent: f64,
+}
+
+impl Default for CpuConfig {
+    fn default() -> Self {
+        Self {
+            interval_ms: 100,
+            history_retention_secs: 60,
+            change_threshold_percent: 1.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct MemoryConfig {
+    pub interval_ms: u64,
+    pub history_retention_secs: u64,
+    pub change_threshold_bytes: u64,
+}
+
+impl Default for MemoryConfig {
+    fn default() -> Self {
+        Self {
+            interval_ms: 100,
+            history_retention_secs: 60,
+            change_threshold_bytes: 1024 * 1024,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum NetworkMode {
+    #[default]
+    Auto,
+    Allowlist,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct NetworkConfig {
+    pub mode: NetworkMode,
+    pub interfaces: Vec<String>,
+    pub interval_ms: u64,
+    pub history_retention_secs: u64,
+    pub change_threshold_bps: u64,
+}
+
+impl Default for NetworkConfig {
+    fn default() -> Self {
+        Self {
+            mode: NetworkMode::default(),
+            interfaces: Vec::new(),
+            interval_ms: 200,
+            history_retention_secs: 60,
+            change_threshold_bps: 1024,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum DiskMode {
+    #[default]
+    Auto,
+    Explicit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum DiskDisplay {
+    #[default]
+    FreeGib,
+    UsedGib,
+    Percent,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct DiskConfig {
+    pub mode: DiskMode,
+    pub mounts: Vec<String>,
+    pub capacity_interval_secs: u64,
+    pub capacity_retention_secs: u64,
+    pub capacity_change_threshold_bytes: u64,
+    pub throughput_interval_ms: u64,
+    pub throughput_retention_secs: u64,
+    pub throughput_change_threshold_bps: u64,
+    pub display: DiskDisplay,
+}
+
+impl Default for DiskConfig {
+    fn default() -> Self {
+        Self {
+            mode: DiskMode::default(),
+            mounts: Vec::new(),
+            capacity_interval_secs: 5,
+            capacity_retention_secs: 1800,
+            capacity_change_threshold_bytes: 1024 * 1024,
+            throughput_interval_ms: 200,
+            throughput_retention_secs: 60,
+            throughput_change_threshold_bps: 65536,
+            display: DiskDisplay::default(),
+        }
+    }
+}
+
+pub fn default_config_path() -> PathBuf {
+    dirs::config_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("real-vitals")
+        .join("config.toml")
+}
+
+pub fn load(path: &Path) -> Result<Config, Box<figment::Error>> {
+    Figment::new()
+        .merge(Toml::file(path))
+        .merge(Env::prefixed("REAL_VITALS_").split("__"))
+        .extract()
+        .map_err(Box::new)
+}
