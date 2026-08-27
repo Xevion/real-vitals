@@ -96,6 +96,16 @@ pub enum DiskDisplay {
     Percent,
 }
 
+impl DiskDisplay {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DiskDisplay::FreeGib => "free_gib",
+            DiskDisplay::UsedGib => "used_gib",
+            DiskDisplay::Percent => "percent",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct DiskConfig {

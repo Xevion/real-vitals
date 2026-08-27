@@ -6,7 +6,6 @@
       "name": "extension",
       "devDependencies": {
         "@biomejs/biome": "^2.5.11",
-        "@girs/gjs": "^4.1.0",
         "@types/bun": "latest",
         "esbuild": "^0.28.2",
         "typescript": "^7.0.2",
@@ -83,18 +82,6 @@
     "@esbuild/win32-ia32": ["@esbuild/win32-ia32@0.28.2", "", { "os": "win32", "cpu": "ia32" }, "sha512-YmJbfTlvU7Sdn9BB+4PRES4oB6pxgS37MAONj+hBr/cpXS1aBPKXxNnDbu+QCWPj0o9dgyxeq79g6c5P8KeuYA=="],
 
     "@esbuild/win32-x64": ["@esbuild/win32-x64@0.28.2", "", { "os": "win32", "cpu": "x64" }, "sha512-5ebpxr3nWMzrL/rnUI755Jkuee0bHL/Gq0WTF9lvcpv73wAp5eu8MfBUgWK9bhWvZjj7yX8etf/8tI8Ney695g=="],
-
-    "@girs/cairo-1.0": ["@girs/cairo-1.0@4.1.0", "", { "dependencies": { "@girs/gjs": "^4.1.0", "@girs/glib-2.0": "^4.1.0", "@girs/gobject-2.0": "^4.1.0" } }, "sha512-iCdRmpCPpQn+skaJfLsDUvSSidKgQLAsFeah5Ac5I5dRmpdwCvDTsox6wreZssfhERWcUAldtWj7wXmSzPBLKg=="],
-
-    "@girs/gio-2.0": ["@girs/gio-2.0@4.1.0", "", { "dependencies": { "@girs/gjs": "^4.1.0", "@girs/glib-2.0": "^4.1.0", "@girs/gmodule-2.0": "^4.1.0", "@girs/gobject-2.0": "^4.1.0" } }, "sha512-irRUpGEOHknlk4TNoOlAaBCg/jCGZKZv8Ulr23mmqf+MTI6ygDcbJY6bdHAf5dZfbgkOXjhXRl753j8F850W9Q=="],
-
-    "@girs/gjs": ["@girs/gjs@4.1.0", "", { "dependencies": { "@girs/cairo-1.0": "^4.1.0", "@girs/gio-2.0": "^4.1.0", "@girs/glib-2.0": "^4.1.0", "@girs/gobject-2.0": "^4.1.0" } }, "sha512-fF6beHhI/DW/4WF2JVDRVpjnWuae93euyr4NXOOTNXwaatDxbMB21jte+b0+Qc7eUEqjIUhV10Hq6ztl4hKWQg=="],
-
-    "@girs/glib-2.0": ["@girs/glib-2.0@4.1.0", "", { "dependencies": { "@girs/gjs": "^4.1.0", "@girs/gobject-2.0": "^4.1.0" } }, "sha512-1OeIRobL8UEPP5HXD+lwEgM3643aof+mJ6GJD6TMtzuI9ZbuVyS9MJjQopHW+YrRSLAZwfSQXm2WipA3p3EZmg=="],
-
-    "@girs/gmodule-2.0": ["@girs/gmodule-2.0@4.1.0", "", { "dependencies": { "@girs/gjs": "^4.1.0", "@girs/glib-2.0": "^4.1.0", "@girs/gobject-2.0": "^4.1.0" } }, "sha512-yOFTdnvD61ohMDk12T2Rhcve6vP4/vZpwb/0iQYLu4ZOTD6cazMEdpM+ncZSj8beffbRqTfd7H81HNAriVVm5Q=="],
-
-    "@girs/gobject-2.0": ["@girs/gobject-2.0@4.1.0", "", { "dependencies": { "@girs/gjs": "^4.1.0", "@girs/glib-2.0": "^4.1.0" } }, "sha512-5hPKlUOe8WdFQ6/uMS/0FEKC60ZNNJryIv9Qd4QB1jJkTHiah9TSQH4QVZNF14lQDxxYjAIgY8mcchGL2+bteA=="],
 
     "@types/bun": ["@types/bun@1.4.0", "", { "dependencies": { "bun-types": "1.4.0" } }, "sha512-K+lZULY23vRgK/CfTjFIV+tyifaNdSMlPh9j+6mQ/cLfpOznLyAuzgV/JQysyECpkBQLVMSyvjlr2fBUSA9wFQ=="],
 

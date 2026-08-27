@@ -23,13 +23,14 @@ pub struct Vitals {
     pub net_interfaces: HashMap<String, NetStats>,
     pub disk_capacity: HashMap<String, DiskCapacityStats>,
     pub disk_throughput: HashMap<String, u64>,
+    pub disk_display: String,
     pub history: Arc<Mutex<HistoryStore>>,
     pub config_path: PathBuf,
     pub config_tx: watch::Sender<Config>,
 }
 
 impl Vitals {
-    pub fn new(history: Arc<Mutex<HistoryStore>>, config_path: PathBuf, config_tx: watch::Sender<Config>) -> Self {
+    pub fn new(initial_config: &Config, history: Arc<Mutex<HistoryStore>>, config_path: PathBuf, config_tx: watch::Sender<Config>) -> Self {
         Self {
             cpu_percent: 0.0,
             mem_used_bytes: 0,
@@ -37,6 +38,7 @@ impl Vitals {
             net_interfaces: HashMap::new(),
             disk_capacity: HashMap::new(),
             disk_throughput: HashMap::new(),
+            disk_display: initial_config.disk.display.as_str().to_string(),
             history,
             config_path,
             config_tx,
@@ -79,6 +81,12 @@ impl Vitals {
         self.disk_throughput.clone()
     }
 
+    /// "free_gib" | "used_gib" | "percent" — how the extension should render DiskCapacity.
+    #[zbus(property)]
+    fn disk_display(&self) -> String {
+        self.disk_display.clone()
+    }
+
     #[zbus(signal)]
     pub async fn net_changed(emitter: &SignalEmitter<'_>, iface: String, rx_bps: u64, tx_bps: u64) -> zbus::Result<()>;
 
@@ -106,9 +114,13 @@ impl Vitals {
         self.history.lock().await.get(&category, &key)
     }
 
-    async fn reload_config(&self) -> zbus::fdo::Result<()> {
+    async fn reload_config(&mut self, #[zbus(signal_emitter)] emitter: SignalEmitter<'_>) -> zbus::fdo::Result<()> {
         let new_config = config::load(&self.config_path)
             .map_err(|e| zbus::fdo::Error::Failed(format!("failed to reload config: {e}")))?;
+
+        self.disk_display = new_config.disk.display.as_str().to_string();
+        let _ = self.disk_display_changed(&emitter).await;
+
         self.config_tx
             .send(new_config)
             .map_err(|_| zbus::fdo::Error::Failed("config watch channel closed".to_string()))

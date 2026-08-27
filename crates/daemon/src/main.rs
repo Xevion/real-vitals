@@ -23,26 +23,40 @@ const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
-        .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")))
+        .with_env_filter(
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+        )
         .init();
 
     let config_path = config::default_config_path();
     let initial_config = config::load(&config_path).unwrap_or_else(|e| {
-        tracing::warn!("failed to load config from {}: {e}, using defaults", config_path.display());
+        tracing::warn!(
+            "failed to load config from {}: {e}, using defaults",
+            config_path.display()
+        );
         config::Config::default()
     });
 
-    let (config_tx, config_rx) = watch::channel(initial_config);
     let history = Arc::new(Mutex::new(HistoryStore::new()));
+    let (config_tx, config_rx) = watch::channel(initial_config.clone());
 
-    let vitals = Vitals::new(history.clone(), config_path.clone(), config_tx);
+    let vitals = Vitals::new(
+        &initial_config,
+        history.clone(),
+        config_path.clone(),
+        config_tx,
+    );
     let connection = Builder::session()?
         .name(dbus::SERVICE_NAME)?
         .serve_at(dbus::OBJECT_PATH, vitals)?
         .build()
         .await?;
 
-    info!("real-vitalsd running as {} at {}", dbus::SERVICE_NAME, dbus::OBJECT_PATH);
+    info!(
+        "real-vitalsd running as {} at {}",
+        dbus::SERVICE_NAME,
+        dbus::OBJECT_PATH
+    );
 
     let token = CancellationToken::new();
     let tracker = TaskTracker::new();
@@ -65,7 +79,10 @@ async fn main() -> anyhow::Result<()> {
 
     token.cancel();
     tracker.close();
-    if tokio::time::timeout(SHUTDOWN_TIMEOUT, tracker.wait()).await.is_err() {
+    if tokio::time::timeout(SHUTDOWN_TIMEOUT, tracker.wait())
+        .await
+        .is_err()
+    {
         tracing::warn!("collectors did not shut down within {SHUTDOWN_TIMEOUT:?}, exiting anyway");
     }
 
@@ -76,7 +93,8 @@ async fn wait_for_shutdown_signal() {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{SignalKind, signal};
-        let mut sigterm = signal(SignalKind::terminate()).expect("failed to install SIGTERM handler");
+        let mut sigterm =
+            signal(SignalKind::terminate()).expect("failed to install SIGTERM handler");
         let mut sigint = signal(SignalKind::interrupt()).expect("failed to install SIGINT handler");
         tokio::select! {
             _ = sigterm.recv() => {}
