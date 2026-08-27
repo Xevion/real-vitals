@@ -1,6 +1,6 @@
 import { connectVitalsProxy, type DiskCapacityStats, getHistory, type NetStats, type VitalsProxy } from "./dbus.ts";
-import { formatBytes, formatPercent, shortMountName } from "./format.ts";
-import { PanelGroup, type ValueLabel } from "./panel.ts";
+import { formatBytes, formatBytesLong, formatPercent } from "./format.ts";
+import { PanelGroup, Tooltip, type ValueLabel } from "./panel.ts";
 import { Smoother } from "./smoothing.ts";
 import { Sparkline } from "./sparkline.ts";
 
@@ -11,9 +11,6 @@ const PopupMenu = imports.ui.popupMenu;
 
 const SPARKLINE_WIDTH = 72;
 const SPARKLINE_HEIGHT = 16;
-
-/** Mounts smaller than this are boot/ESP-sized and only clutter the panel. */
-const MIN_PANEL_DISK_BYTES = 8 * 1024 ** 3;
 
 /** Rates are normalised against a rolling ceiling; this is its floor, so idle links read as empty. */
 const RATE_CEILING_FLOOR = 1024 * 1024;
@@ -27,8 +24,9 @@ const RATE_SMOOTHING = { window: 5, alpha: 0.45, deadband: 0 };
 
 interface DiskPanelEntry {
 	group: PanelGroup;
-	bar: any;
+	tag: ValueLabel;
 	value: ValueLabel;
+	bar: any;
 }
 
 interface VitalsMenuRow {
@@ -63,61 +61,67 @@ function sortMounts(mounts: string[]): string[] {
 class RealVitalsIndicator {
 	private readonly button: any;
 	private readonly panelBox: any;
+	private readonly tooltip = new Tooltip();
 
 	private readonly cpuGroup = new PanelGroup("cpu-symbolic");
-	private readonly cpuBar: any;
 	private readonly cpuValue: ValueLabel;
+	private readonly cpuBar: any;
 	private readonly cpuSmoother = new Smoother(CPU_SMOOTHING);
+	private cpuRaw = 0;
 
 	private readonly memGroup = new PanelGroup("memory-symbolic");
-	private readonly memBar: any;
 	private readonly memValue: ValueLabel;
+	private readonly memBar: any;
 	private readonly memSmoother = new Smoother(MEMORY_SMOOTHING);
+	private memUsed = 0;
+	private memTotal = 0;
 
 	private readonly netGroup = new PanelGroup("network-symbolic");
-	private readonly netBar: any;
 	private readonly netRxValue: ValueLabel;
 	private readonly netTxValue: ValueLabel;
+	private readonly netBar: any;
 	private readonly netRxSmoother = new Smoother(RATE_SMOOTHING);
 	private readonly netTxSmoother = new Smoother(RATE_SMOOTHING);
 	private readonly netScale = new RateScale();
 	private readonly netStats = new Map<string, NetStats>();
 
 	private readonly ioGroup = new PanelGroup("disk-io-symbolic");
-	private readonly ioBar: any;
 	private readonly ioValue: ValueLabel;
+	private readonly ioBar: any;
 	private readonly ioSmoother = new Smoother(RATE_SMOOTHING);
 	private readonly ioScale = new RateScale();
 	private readonly diskIo = new Map<string, number>();
 
 	private readonly diskEntries = new Map<string, DiskPanelEntry>();
+	private readonly diskCapacity = new Map<string, DiskCapacityStats>();
 	private readonly rows = new Map<string, VitalsMenuRow>();
 	private readonly dbusSignalIds: number[] = [];
 	private readonly gobjectSignalIds: number[] = [];
 	private proxy: VitalsProxy | null = null;
-	private diskDisplay = "free_gib";
+	private diskLabels: Record<string, string> = {};
 
 	constructor() {
 		this.button = new PanelMenu.Button(0.0, "real-vitals", false);
 		this.button.add_style_class_name("real-vitals-button");
 
+		this.cpuValue = this.cpuGroup.addPercent();
 		this.cpuBar = this.cpuGroup.addBar();
-		this.cpuValue = this.cpuGroup.addValue();
+		this.cpuGroup.attachTooltip(this.tooltip, () => this.cpuTooltip());
 
-		this.memBar = this.memGroup.addBar();
 		this.memValue = this.memGroup.addValue();
+		this.memBar = this.memGroup.addBar();
+		this.memGroup.attachTooltip(this.tooltip, () => this.memoryTooltip());
 
+		this.netRxValue = this.netGroup.addRate("down");
+		this.netTxValue = this.netGroup.addRate("up");
 		this.netBar = this.netGroup.addBar();
-		this.netRxValue = this.netGroup.addRate();
-		this.netTxValue = this.netGroup.addRate();
+		this.netGroup.attachTooltip(this.tooltip, () => this.networkTooltip());
 
-		this.ioBar = this.ioGroup.addBar();
 		this.ioValue = this.ioGroup.addValue();
+		this.ioBar = this.ioGroup.addBar();
+		this.ioGroup.attachTooltip(this.tooltip, () => this.diskIoTooltip());
 
-		this.panelBox = new St.BoxLayout({
-			vertical: false,
-			style_class: "real-vitals-panel",
-		});
+		this.panelBox = new St.BoxLayout({ vertical: false, style_class: "real-vitals-panel" });
 		for (const group of [this.cpuGroup, this.memGroup, this.netGroup, this.ioGroup]) {
 			this.panelBox.add_child(group.actor);
 		}
@@ -125,7 +129,10 @@ class RealVitalsIndicator {
 		this.setOffline();
 
 		this.button.menu.connect("open-state-changed", (_menu: unknown, open: boolean) => {
-			if (open) this.refreshSparklines();
+			if (open) {
+				this.tooltip.hide();
+				this.refreshSparklines();
+			}
 		});
 
 		// Vitals lived at the end of the left box; match it rather than crowding
@@ -151,8 +158,8 @@ class RealVitalsIndicator {
 	private setOffline(): void {
 		this.cpuValue.set(NO_VALUE);
 		this.memValue.set(NO_VALUE);
-		this.netRxValue.set(`↓${NO_VALUE}`);
-		this.netTxValue.set(`↑${NO_VALUE}`);
+		this.netRxValue.set(NO_VALUE);
+		this.netTxValue.set(NO_VALUE);
 		this.ioValue.set(NO_VALUE);
 		for (const entry of this.diskEntries.values()) {
 			entry.value.set(NO_VALUE);
@@ -160,7 +167,7 @@ class RealVitalsIndicator {
 	}
 
 	private renderInitialState(proxy: VitalsProxy): void {
-		this.diskDisplay = proxy.DiskDisplay;
+		this.diskLabels = proxy.DiskLabels;
 		this.updateCpu(proxy.CpuPercent);
 		this.updateMemory(proxy.MemUsedBytes, proxy.MemTotalBytes);
 
@@ -195,6 +202,7 @@ class RealVitalsIndicator {
 			proxy.connect("g-properties-changed", (p) => {
 				this.updateCpu(p.CpuPercent);
 				this.updateMemory(p.MemUsedBytes, p.MemTotalBytes);
+				this.applyDiskLabels(p.DiskLabels);
 			}),
 		);
 
@@ -232,6 +240,7 @@ class RealVitalsIndicator {
 			proxy.connectSignal("DiskMountRemoved", (_p, _sender, args: any[]) => {
 				const [mount] = args as [string];
 				this.diskIo.delete(mount);
+				this.diskCapacity.delete(mount);
 				this.updateDiskIo();
 				this.removeDiskEntry(mount);
 				this.removeRow(`disk-cap:${mount}`);
@@ -241,59 +250,62 @@ class RealVitalsIndicator {
 	}
 
 	private updateCpu(percent: number): void {
+		this.cpuRaw = percent;
 		this.cpuSmoother.push(percent);
-		this.cpuValue.set(formatPercent(this.cpuSmoother.display).padStart(5, " "));
+		this.cpuValue.set(formatPercent(this.cpuSmoother.display));
 		this.cpuBar.setFraction(percent / 100);
 	}
 
 	private updateMemory(used: number, total: number): void {
 		if (total <= 0) return;
+		this.memUsed = used;
+		this.memTotal = total;
 		this.memSmoother.push(used);
 		this.memValue.set(formatBytes(total - this.memSmoother.display));
 		this.memBar.setFraction(used / total);
 	}
 
 	private updateNet(): void {
-		let rx = 0;
-		let tx = 0;
-		for (const [ifaceRx, ifaceTx] of this.netStats.values()) {
-			rx += ifaceRx;
-			tx += ifaceTx;
-		}
+		const [rx, tx] = this.netTotals();
 		this.netRxSmoother.push(rx);
 		this.netTxSmoother.push(tx);
-		this.netRxValue.set(`↓${formatBytes(this.netRxSmoother.display)}`);
-		this.netTxValue.set(`↑${formatBytes(this.netTxSmoother.display)}`);
+		this.netRxValue.set(formatBytes(this.netRxSmoother.display));
+		this.netTxValue.set(formatBytes(this.netTxSmoother.display));
 		this.netBar.setFraction(this.netScale.fractionOf(rx + tx));
 	}
 
 	private updateDiskIo(): void {
-		let total = 0;
-		for (const bps of this.diskIo.values()) {
-			total += bps;
-		}
+		const total = this.diskIoTotal();
 		this.ioSmoother.push(total);
 		this.ioValue.set(formatBytes(this.ioSmoother.display));
 		this.ioBar.setFraction(this.ioScale.fractionOf(total));
 	}
 
 	private updateDiskCapacity(mount: string, [free, total]: DiskCapacityStats): void {
-		this.upsertRow(`disk-cap:${mount}`, this.formatDiskLine(mount, [free, total]), "disk_capacity", mount);
-		if (total < MIN_PANEL_DISK_BYTES) return;
+		this.diskCapacity.set(mount, [free, total]);
+		this.upsertRow(`disk-cap:${mount}`, this.formatDiskLine(mount, free), "disk_capacity", mount);
 
 		let entry = this.diskEntries.get(mount);
 		if (!entry) {
 			const group = new PanelGroup("disk-symbolic");
-			const bar = group.addBar();
-			group.addTag(shortMountName(mount));
+			const tag = group.addTag(this.diskName(mount));
 			const value = group.addValue();
+			const bar = group.addBar();
+			group.attachTooltip(this.tooltip, () => this.diskTooltip(mount));
 			this.panelBox.add_child(group.actor);
-			entry = { group, bar, value };
+			entry = { group, tag, value, bar };
 			this.diskEntries.set(mount, entry);
 		}
 
 		entry.value.set(formatBytes(free));
 		entry.bar.setFraction((total - free) / total);
+	}
+
+	private applyDiskLabels(labels: Record<string, string>): void {
+		this.diskLabels = labels;
+		for (const [mount, entry] of this.diskEntries) {
+			entry.tag.set(this.diskName(mount));
+		}
 	}
 
 	private removeDiskEntry(mount: string): void {
@@ -303,23 +315,80 @@ class RealVitalsIndicator {
 		this.diskEntries.delete(mount);
 	}
 
+	private diskName(mount: string): string {
+		return this.diskLabels[mount] ?? mount;
+	}
+
+	private netTotals(): [number, number] {
+		let rx = 0;
+		let tx = 0;
+		for (const [ifaceRx, ifaceTx] of this.netStats.values()) {
+			rx += ifaceRx;
+			tx += ifaceTx;
+		}
+		return [rx, tx];
+	}
+
+	private diskIoTotal(): number {
+		let total = 0;
+		for (const bps of this.diskIo.values()) {
+			total += bps;
+		}
+		return total;
+	}
+
+	private cpuTooltip(): string {
+		return `CPU — ${this.cpuSmoother.display.toFixed(0)}% sustained, ${this.cpuRaw.toFixed(0)}% right now`;
+	}
+
+	private memoryTooltip(): string {
+		if (this.memTotal <= 0) return "Memory — waiting for data";
+		const percent = Math.round((this.memUsed / this.memTotal) * 100);
+		return [
+			`Memory — ${formatBytesLong(this.memTotal - this.memUsed)} free`,
+			`${formatBytesLong(this.memUsed)} of ${formatBytesLong(this.memTotal)} used (${percent}%)`,
+		].join("\n");
+	}
+
+	private networkTooltip(): string {
+		const [rx, tx] = this.netTotals();
+		const lines = [`Network — ↓ ${formatBytesLong(rx)}/s   ↑ ${formatBytesLong(tx)}/s`];
+		for (const [iface, [ifaceRx, ifaceTx]] of this.netStats) {
+			lines.push(`${iface}   ↓ ${formatBytesLong(ifaceRx)}/s   ↑ ${formatBytesLong(ifaceTx)}/s`);
+		}
+		return lines.join("\n");
+	}
+
+	private diskIoTooltip(): string {
+		const lines = [`Disk I/O — ${formatBytesLong(this.diskIoTotal())}/s total`];
+		for (const [mount, bps] of this.diskIo) {
+			lines.push(`${this.diskName(mount)}   ${formatBytesLong(bps)}/s`);
+		}
+		return lines.join("\n");
+	}
+
+	private diskTooltip(mount: string): string {
+		const stats = this.diskCapacity.get(mount);
+		if (!stats) return `${this.diskName(mount)} — mounted at ${mount}`;
+		const [free, total] = stats;
+		const percent = Math.round(((total - free) / total) * 100);
+		return [
+			`${this.diskName(mount)} — mounted at ${mount}`,
+			`${formatBytesLong(free)} free of ${formatBytesLong(total)}`,
+			`${formatBytesLong(total - free)} used (${percent}%)`,
+		].join("\n");
+	}
+
 	private formatNetLine(iface: string, [rxBps, txBps]: NetStats): string {
 		return `${iface}  ↓${formatBytes(rxBps)}/s  ↑${formatBytes(txBps)}/s`;
 	}
 
 	private formatIoLine(mount: string, ioBps: number): string {
-		return `${mount}  ${formatBytes(ioBps)}/s`;
+		return `${this.diskName(mount)}  ${formatBytes(ioBps)}/s`;
 	}
 
-	private formatDiskLine(mount: string, [free, total]: DiskCapacityStats): string {
-		switch (this.diskDisplay) {
-			case "used_gib":
-				return `${mount}  ${formatBytes(total - free)} used`;
-			case "percent":
-				return `${mount}  ${formatPercent(((total - free) / total) * 100)}`;
-			default:
-				return `${mount}  ${formatBytes(free)} free`;
-		}
+	private formatDiskLine(mount: string, free: number): string {
+		return `${this.diskName(mount)}  ${formatBytes(free)} free`;
 	}
 
 	private upsertRow(key: string, text: string, historyCategory: string, historyKey: string): void {
@@ -329,10 +398,7 @@ class RealVitalsIndicator {
 			return;
 		}
 
-		const item = new PopupMenu.PopupBaseMenuItem({
-			reactive: false,
-			can_focus: false,
-		});
+		const item = new PopupMenu.PopupBaseMenuItem({ reactive: false, can_focus: false });
 		const box = new St.BoxLayout({ vertical: false, x_expand: true });
 		const label = new St.Label({
 			text,
@@ -340,10 +406,7 @@ class RealVitalsIndicator {
 			x_expand: true,
 			y_align: Clutter.ActorAlign.CENTER,
 		});
-		const sparkline = new Sparkline({
-			width: SPARKLINE_WIDTH,
-			height: SPARKLINE_HEIGHT,
-		});
+		const sparkline = new Sparkline({ width: SPARKLINE_WIDTH, height: SPARKLINE_HEIGHT });
 		box.add_child(label);
 		box.add_child(sparkline);
 		item.add_child(box);
@@ -380,6 +443,7 @@ class RealVitalsIndicator {
 				this.proxy.disconnect(id);
 			}
 		}
+		this.tooltip.destroy();
 		this.button.destroy();
 	}
 }

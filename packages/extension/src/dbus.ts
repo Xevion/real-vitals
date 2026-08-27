@@ -12,6 +12,7 @@ const INTERFACE_XML = `
     <property name="NetInterfaces" type="a{s(tt)}" access="read"/>
     <property name="DiskCapacity" type="a{s(tt)}" access="read"/>
     <property name="DiskThroughput" type="a{st}" access="read"/>
+    <property name="DiskLabels" type="a{ss}" access="read"/>
     <property name="DiskDisplay" type="s" access="read"/>
     <signal name="NetChanged">
       <arg type="s" name="iface"/>
@@ -63,6 +64,7 @@ export interface VitalsProxy {
 	readonly NetInterfaces: Record<string, NetStats>;
 	readonly DiskCapacity: Record<string, DiskCapacityStats>;
 	readonly DiskThroughput: Record<string, number>;
+	readonly DiskLabels: Record<string, string>;
 	readonly DiskDisplay: string;
 	readonly g_name_owner: string | null;
 

@@ -4,32 +4,56 @@
 }
 
 .real-vitals-panel {
-	spacing: 0;
+	spacing: 2px;
 }
 
 .real-vitals-group {
 	spacing: 4px;
-	padding: 0 5px;
+	padding: 0 6px;
+	border-radius: 5px;
+}
+
+.real-vitals-group:hover {
+	background-color: rgba(255, 255, 255, 0.11);
 }
 
 /* Fixed columns so a fluctuating reading never reflows its neighbours. */
 .real-vitals-value {
 	font-family: monospace;
-	font-size: 0.82em;
-	min-width: 40px;
+	font-size: 0.92em;
+	min-width: 43px;
 	text-align: right;
 }
 
-.real-vitals-rate {
+.real-vitals-percent {
 	font-family: monospace;
-	font-size: 0.82em;
-	min-width: 50px;
+	font-size: 0.92em;
+	min-width: 33px;
 	text-align: right;
+}
+
+.real-vitals-arrow-down {
+	font-size: 0.92em;
+	color: #7cc4a6;
+}
+
+.real-vitals-arrow-up {
+	font-size: 0.92em;
+	color: #e0a15e;
 }
 
 .real-vitals-tag {
-	font-size: 0.78em;
-	color: rgba(255, 255, 255, 0.62);
+	font-size: 0.86em;
+	color: rgba(255, 255, 255, 0.68);
+}
+
+.real-vitals-tooltip {
+	background-color: rgba(24, 24, 26, 0.94);
+	border: 1px solid rgba(255, 255, 255, 0.14);
+	border-radius: 6px;
+	padding: 6px 10px;
+	color: #eeeeee;
+	font-size: 0.92em;
 }
 
 .real-vitals-menu-label {

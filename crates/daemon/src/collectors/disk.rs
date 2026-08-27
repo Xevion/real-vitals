@@ -11,7 +11,9 @@ use super::{CollectorContext, buffer_capacity, make_interval};
 
 const PROC_MOUNTS: &str = "/proc/mounts";
 const PROC_DISKSTATS: &str = "/proc/diskstats";
+const DEV_DISK_BY_LABEL: &str = "/dev/disk/by-label";
 const SECTOR_SIZE: u64 = 512;
+const ROOT_LABEL: &str = "System";
 
 const VIRTUAL_FS_TYPES: &[&str] = &[
     "tmpfs",
@@ -69,14 +71,83 @@ fn discover_mounts(cfg: &DiskConfig) -> Result<Vec<MountEntry>> {
         DiskMode::Explicit => all
             .into_iter()
             .filter(|(_, mount_point, _)| cfg.mounts.contains(mount_point))
-            .map(|(device, mount_point, _)| MountEntry { mount_point, device })
+            .map(|(device, mount_point, _)| MountEntry {
+                mount_point,
+                device,
+            })
             .collect(),
         DiskMode::Auto => all
             .into_iter()
-            .filter(|(device, _, fs_type)| device.starts_with("/dev/") && !VIRTUAL_FS_TYPES.contains(&fs_type.as_str()))
-            .map(|(device, mount_point, _)| MountEntry { mount_point, device })
+            .filter(|(device, _, fs_type)| {
+                device.starts_with("/dev/") && !VIRTUAL_FS_TYPES.contains(&fs_type.as_str())
+            })
+            .map(|(device, mount_point, _)| MountEntry {
+                mount_point,
+                device,
+            })
             .collect(),
     })
+}
+
+/// udev escapes bytes outside [A-Za-z0-9_-] in by-label link names as `\x<hex>`.
+fn unescape_udev(name: &str) -> String {
+    let bytes = name.as_bytes();
+    let mut out = String::with_capacity(name.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\\'
+            && i + 3 < bytes.len()
+            && bytes[i + 1] == b'x'
+            && let Ok(code) = u8::from_str_radix(&name[i + 2..i + 4], 16)
+        {
+            out.push(code as char);
+            i += 4;
+            continue;
+        }
+        out.push(bytes[i] as char);
+        i += 1;
+    }
+    out
+}
+
+/// Canonical block-device path to volume label, from the by-label symlink farm.
+fn read_label_map() -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    let Ok(entries) = std::fs::read_dir(DEV_DISK_BY_LABEL) else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        let Ok(target) = std::fs::canonicalize(entry.path()) else {
+            continue;
+        };
+        let Some(name) = entry.file_name().to_str().map(unescape_udev) else {
+            continue;
+        };
+        out.insert(target.to_string_lossy().into_owned(), name);
+    }
+    out
+}
+
+/// Human-readable name for a mount: config override, then volume label, then
+/// the trailing path segment. Root has no useful label of either kind.
+fn resolve_label(cfg: &DiskConfig, entry: &MountEntry, labels: &HashMap<String, String>) -> String {
+    if let Some(name) = cfg.labels.get(&entry.mount_point) {
+        return name.clone();
+    }
+    if entry.mount_point == "/" {
+        return ROOT_LABEL.to_string();
+    }
+    if let Ok(canonical) = std::fs::canonicalize(&entry.device)
+        && let Some(label) = labels.get(canonical.to_string_lossy().as_ref())
+    {
+        return label.clone();
+    }
+    entry
+        .mount_point
+        .rsplit('/')
+        .find(|segment| !segment.is_empty())
+        .unwrap_or(&entry.mount_point)
+        .to_string()
 }
 
 fn statvfs_bytes(mount_point: &str) -> Result<(u64, u64)> {
@@ -120,10 +191,11 @@ fn resolve_disk_device(device_field: &str) -> Option<String> {
 }
 
 fn read_diskstats_sectors() -> Result<HashMap<String, u64>> {
-    let content = std::fs::read_to_string(PROC_DISKSTATS).map_err(|source| CollectorError::Read {
-        path: PROC_DISKSTATS,
-        source,
-    })?;
+    let content =
+        std::fs::read_to_string(PROC_DISKSTATS).map_err(|source| CollectorError::Read {
+            path: PROC_DISKSTATS,
+            source,
+        })?;
     let mut out = HashMap::new();
     for line in content.lines() {
         let fields: Vec<&str> = line.split_whitespace().collect();
@@ -139,34 +211,74 @@ fn read_diskstats_sectors() -> Result<HashMap<String, u64>> {
 }
 
 async fn emit_mount_added(ctx: &CollectorContext, mount: &str) {
-    if let Ok(iface_ref) = ctx.connection.object_server().interface::<_, Vitals>(crate::dbus::OBJECT_PATH).await {
+    if let Ok(iface_ref) = ctx
+        .connection
+        .object_server()
+        .interface::<_, Vitals>(crate::dbus::OBJECT_PATH)
+        .await
+    {
         let _ = iface_ref.disk_mount_added(mount.to_string()).await;
     }
 }
 
 async fn emit_mount_removed(ctx: &CollectorContext, mount: &str) {
-    if let Ok(iface_ref) = ctx.connection.object_server().interface::<_, Vitals>(crate::dbus::OBJECT_PATH).await {
+    if let Ok(iface_ref) = ctx
+        .connection
+        .object_server()
+        .interface::<_, Vitals>(crate::dbus::OBJECT_PATH)
+        .await
+    {
         let _ = iface_ref.disk_mount_removed(mount.to_string()).await;
     }
 }
 
+async fn publish_label(ctx: &CollectorContext, mount: &str, label: String) {
+    if let Ok(iface_ref) = ctx
+        .connection
+        .object_server()
+        .interface::<_, Vitals>(crate::dbus::OBJECT_PATH)
+        .await
+    {
+        let mut iface = iface_ref.get_mut().await;
+        if iface.disk_labels.get(mount) == Some(&label) {
+            return;
+        }
+        iface.disk_labels.insert(mount.to_string(), label);
+        let _ = iface.disk_labels_changed(iface_ref.signal_emitter()).await;
+    }
+}
+
 async fn emit_capacity_changed(ctx: &CollectorContext, mount: &str, free: u64, total: u64) {
-    if let Ok(iface_ref) = ctx.connection.object_server().interface::<_, Vitals>(crate::dbus::OBJECT_PATH).await {
+    if let Ok(iface_ref) = ctx
+        .connection
+        .object_server()
+        .interface::<_, Vitals>(crate::dbus::OBJECT_PATH)
+        .await
+    {
         {
             let mut iface = iface_ref.get_mut().await;
             iface.disk_capacity.insert(mount.to_string(), (free, total));
         }
-        let _ = iface_ref.disk_capacity_updated(mount.to_string(), free, total).await;
+        let _ = iface_ref
+            .disk_capacity_updated(mount.to_string(), free, total)
+            .await;
     }
 }
 
 async fn emit_throughput_changed(ctx: &CollectorContext, mount: &str, io_bps: u64) {
-    if let Ok(iface_ref) = ctx.connection.object_server().interface::<_, Vitals>(crate::dbus::OBJECT_PATH).await {
+    if let Ok(iface_ref) = ctx
+        .connection
+        .object_server()
+        .interface::<_, Vitals>(crate::dbus::OBJECT_PATH)
+        .await
+    {
         {
             let mut iface = iface_ref.get_mut().await;
             iface.disk_throughput.insert(mount.to_string(), io_bps);
         }
-        let _ = iface_ref.disk_throughput_updated(mount.to_string(), io_bps).await;
+        let _ = iface_ref
+            .disk_throughput_updated(mount.to_string(), io_bps)
+            .await;
     }
 }
 
@@ -183,6 +295,7 @@ pub async fn run_capacity(mut ctx: CollectorContext) {
                     Err(e) => { warn!("disk capacity: mount discovery failed: {e}"); continue; }
                 };
                 let current: HashSet<String> = mounts.iter().map(|m| m.mount_point.clone()).collect();
+                let labels = read_label_map();
 
                 let removed: Vec<String> = known.keys().filter(|m| !current.contains(*m)).cloned().collect();
                 for mount in removed {
@@ -194,6 +307,7 @@ pub async fn run_capacity(mut ctx: CollectorContext) {
                 for m in &mounts {
                     match statvfs_bytes(&m.mount_point) {
                         Ok((free, total)) => {
+                            publish_label(&ctx, &m.mount_point, resolve_label(&cfg, m, &labels)).await;
                             let is_new = !known.contains_key(&m.mount_point);
                             let changed = known
                                 .get(&m.mount_point)
@@ -292,6 +406,34 @@ mod tests {
     fn strips_sd_partition_suffix() {
         check!(strip_partition_suffix("sda1") == "sda");
         check!(strip_partition_suffix("vda2") == "vda");
+    }
+
+    #[test]
+    fn unescapes_udev_hex_sequences() {
+        check!(unescape_udev("Storage") == "Storage");
+        check!(unescape_udev(r"My\x20Disk") == "My Disk");
+        check!(unescape_udev(r"a\x2db") == "a-b");
+    }
+
+    #[test]
+    fn labels_fall_back_through_config_then_mount_segment() {
+        let mut cfg = DiskConfig::default();
+        let labels = HashMap::new();
+        let storage = MountEntry {
+            mount_point: "/mnt/storage".to_string(),
+            device: "/dev/does-not-exist".to_string(),
+        };
+        let root = MountEntry {
+            mount_point: "/".to_string(),
+            device: "/dev/does-not-exist".to_string(),
+        };
+
+        check!(resolve_label(&cfg, &root, &labels) == ROOT_LABEL);
+        check!(resolve_label(&cfg, &storage, &labels) == "storage");
+
+        cfg.labels
+            .insert("/mnt/storage".to_string(), "Bulk".to_string());
+        check!(resolve_label(&cfg, &storage, &labels) == "Bulk");
     }
 
     #[test]

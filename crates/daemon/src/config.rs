@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use figment::Figment;
@@ -118,6 +119,8 @@ pub struct DiskConfig {
     pub throughput_retention_secs: u64,
     pub throughput_change_threshold_bps: u64,
     pub display: DiskDisplay,
+    /// Mount point to display name, overriding the volume label the daemon resolves.
+    pub labels: HashMap<String, String>,
 }
 
 impl Default for DiskConfig {
@@ -132,6 +135,7 @@ impl Default for DiskConfig {
             throughput_retention_secs: 60,
             throughput_change_threshold_bps: 65536,
             display: DiskDisplay::default(),
+            labels: HashMap::new(),
         }
     }
 }

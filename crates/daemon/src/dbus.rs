@@ -23,6 +23,7 @@ pub struct Vitals {
     pub net_interfaces: HashMap<String, NetStats>,
     pub disk_capacity: HashMap<String, DiskCapacityStats>,
     pub disk_throughput: HashMap<String, u64>,
+    pub disk_labels: HashMap<String, String>,
     pub disk_display: String,
     pub history: Arc<Mutex<HistoryStore>>,
     pub config_path: PathBuf,
@@ -30,7 +31,12 @@ pub struct Vitals {
 }
 
 impl Vitals {
-    pub fn new(initial_config: &Config, history: Arc<Mutex<HistoryStore>>, config_path: PathBuf, config_tx: watch::Sender<Config>) -> Self {
+    pub fn new(
+        initial_config: &Config,
+        history: Arc<Mutex<HistoryStore>>,
+        config_path: PathBuf,
+        config_tx: watch::Sender<Config>,
+    ) -> Self {
         Self {
             cpu_percent: 0.0,
             mem_used_bytes: 0,
@@ -38,6 +44,7 @@ impl Vitals {
             net_interfaces: HashMap::new(),
             disk_capacity: HashMap::new(),
             disk_throughput: HashMap::new(),
+            disk_labels: HashMap::new(),
             disk_display: initial_config.disk.display.as_str().to_string(),
             history,
             config_path,
@@ -81,6 +88,12 @@ impl Vitals {
         self.disk_throughput.clone()
     }
 
+    /// Mount point to human-readable name, from the volume label or a config override.
+    #[zbus(property)]
+    fn disk_labels(&self) -> HashMap<String, String> {
+        self.disk_labels.clone()
+    }
+
     /// "free_gib" | "used_gib" | "percent" — how the extension should render DiskCapacity.
     #[zbus(property)]
     fn disk_display(&self) -> String {
@@ -88,25 +101,46 @@ impl Vitals {
     }
 
     #[zbus(signal)]
-    pub async fn net_changed(emitter: &SignalEmitter<'_>, iface: String, rx_bps: u64, tx_bps: u64) -> zbus::Result<()>;
+    pub async fn net_changed(
+        emitter: &SignalEmitter<'_>,
+        iface: String,
+        rx_bps: u64,
+        tx_bps: u64,
+    ) -> zbus::Result<()>;
 
     #[zbus(signal)]
-    pub async fn net_interface_added(emitter: &SignalEmitter<'_>, iface: String) -> zbus::Result<()>;
+    pub async fn net_interface_added(
+        emitter: &SignalEmitter<'_>,
+        iface: String,
+    ) -> zbus::Result<()>;
 
     #[zbus(signal)]
-    pub async fn net_interface_removed(emitter: &SignalEmitter<'_>, iface: String) -> zbus::Result<()>;
+    pub async fn net_interface_removed(
+        emitter: &SignalEmitter<'_>,
+        iface: String,
+    ) -> zbus::Result<()>;
 
     #[zbus(signal)]
-    pub async fn disk_capacity_updated(emitter: &SignalEmitter<'_>, mount: String, free_bytes: u64, total_bytes: u64) -> zbus::Result<()>;
+    pub async fn disk_capacity_updated(
+        emitter: &SignalEmitter<'_>,
+        mount: String,
+        free_bytes: u64,
+        total_bytes: u64,
+    ) -> zbus::Result<()>;
 
     #[zbus(signal)]
-    pub async fn disk_throughput_updated(emitter: &SignalEmitter<'_>, mount: String, io_bps: u64) -> zbus::Result<()>;
+    pub async fn disk_throughput_updated(
+        emitter: &SignalEmitter<'_>,
+        mount: String,
+        io_bps: u64,
+    ) -> zbus::Result<()>;
 
     #[zbus(signal)]
     pub async fn disk_mount_added(emitter: &SignalEmitter<'_>, mount: String) -> zbus::Result<()>;
 
     #[zbus(signal)]
-    pub async fn disk_mount_removed(emitter: &SignalEmitter<'_>, mount: String) -> zbus::Result<()>;
+    pub async fn disk_mount_removed(emitter: &SignalEmitter<'_>, mount: String)
+    -> zbus::Result<()>;
 
     /// Returns (timestamp, value) samples for the given category/key sparkline.
     /// category is one of: cpu, memory, net, disk_capacity, disk_throughput.
@@ -114,7 +148,10 @@ impl Vitals {
         self.history.lock().await.get(&category, &key)
     }
 
-    async fn reload_config(&mut self, #[zbus(signal_emitter)] emitter: SignalEmitter<'_>) -> zbus::fdo::Result<()> {
+    async fn reload_config(
+        &mut self,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> zbus::fdo::Result<()> {
         let new_config = config::load(&self.config_path)
             .map_err(|e| zbus::fdo::Error::Failed(format!("failed to reload config: {e}")))?;
 
