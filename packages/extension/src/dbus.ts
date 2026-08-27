@@ -66,12 +66,15 @@ export interface VitalsProxy {
 	readonly DiskDisplay: string;
 	readonly g_name_owner: string | null;
 
-	GetHistoryRemote(category: string, key: string, callback: (result: [HistorySample[]] | null, error: Error | null) => void): void;
+	GetHistoryRemote(
+		category: string,
+		key: string,
+		callback: (result: [HistorySample[]] | null, error: Error | null) => void,
+	): void;
 	ReloadConfigRemote(callback: (result: [] | null, error: Error | null) => void): void;
 
 	connectSignal(
 		signal: VitalsSignalName,
-		// biome-ignore lint/suspicious/noExplicitAny: payload shape varies per signal name, see the XML above
 		callback: (proxy: VitalsProxy, senderName: string, args: any[]) => void,
 	): number;
 	disconnectSignal(id: number): void;

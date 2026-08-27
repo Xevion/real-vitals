@@ -19,7 +19,6 @@ declare const imports: {
 		extensionUtils: {
 			getCurrentExtension(): ExtensionMeta;
 			getSettings(schema?: string): any;
-			// biome-ignore lint/suspicious/noExplicitAny: legacy GJS sibling-file loader
 			[key: string]: any;
 		};
 	};
@@ -27,10 +26,8 @@ declare const imports: {
 		main: any;
 		panelMenu: any;
 		popupMenu: any;
-		// biome-ignore lint/suspicious/noExplicitAny: legacy GJS namespace
 		[key: string]: any;
 	};
-	// biome-ignore lint/suspicious/noExplicitAny: legacy GJS import root
 	[key: string]: any;
 };
 

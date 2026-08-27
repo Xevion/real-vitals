@@ -17,7 +17,10 @@ function fillPreferencesWindow(window: InstanceType<typeof Adw.PreferencesWindow
 	page.add(configGroup);
 
 	const reloadRow = new Adw.ActionRow({ title: "Reload config" });
-	const reloadButton = new Gtk.Button({ label: "Reload", valign: 3 /* Gtk.Align.CENTER */ });
+	const reloadButton = new Gtk.Button({
+		label: "Reload",
+		valign: 3 /* Gtk.Align.CENTER */,
+	});
 	reloadRow.add_suffix(reloadButton);
 	configGroup.add(reloadRow);
 

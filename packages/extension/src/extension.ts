@@ -1,4 +1,7 @@
-import { type DiskCapacityStats, type NetStats, type VitalsProxy, connectVitalsProxy, getHistory } from "./dbus.ts";
+import { connectVitalsProxy, type DiskCapacityStats, getHistory, type NetStats, type VitalsProxy } from "./dbus.ts";
+import { formatBytes, formatPercent, shortMountName } from "./format.ts";
+import { PanelGroup, type ValueLabel } from "./panel.ts";
+import { Smoother } from "./smoothing.ts";
 import { Sparkline } from "./sparkline.ts";
 
 const { St, Clutter, GLib } = imports.gi;
@@ -6,65 +9,137 @@ const Main = imports.ui.main;
 const PanelMenu = imports.ui.panelMenu;
 const PopupMenu = imports.ui.popupMenu;
 
-const SPARKLINE_WIDTH = 60;
+const SPARKLINE_WIDTH = 72;
 const SPARKLINE_HEIGHT = 16;
 
-function formatBps(bps: number): string {
-	if (bps < 1024) return `${bps.toFixed(0)} B/s`;
-	if (bps < 1024 * 1024) return `${(bps / 1024).toFixed(1)} KiB/s`;
-	return `${(bps / (1024 * 1024)).toFixed(1)} MiB/s`;
-}
+/** Mounts smaller than this are boot/ESP-sized and only clutter the panel. */
+const MIN_PANEL_DISK_BYTES = 8 * 1024 ** 3;
 
-function formatDiskCapacity(free: number, total: number, mode: string): string {
-	const gib = (bytes: number) => (bytes / 1024 ** 3).toFixed(1);
-	switch (mode) {
-		case "used_gib":
-			return `${gib(total - free)} GiB used`;
-		case "percent":
-			return `${(((total - free) / total) * 100).toFixed(0)}%`;
-		default:
-			return `${gib(free)} GiB free`;
-	}
+/** Rates are normalised against a rolling ceiling; this is its floor, so idle links read as empty. */
+const RATE_CEILING_FLOOR = 1024 * 1024;
+const RATE_CEILING_DECAY = 0.995;
+
+const NO_VALUE = "    -";
+
+const CPU_SMOOTHING = { window: 15, alpha: 0.35, deadband: 0.75 };
+const MEMORY_SMOOTHING = { window: 5, alpha: 0.5, deadband: 32 * 1024 ** 2 };
+const RATE_SMOOTHING = { window: 5, alpha: 0.45, deadband: 0 };
+
+interface DiskPanelEntry {
+	group: PanelGroup;
+	bar: any;
+	value: ValueLabel;
 }
 
 interface VitalsMenuRow {
-	// biome-ignore lint/suspicious/noExplicitAny: PopupMenu.PopupBaseMenuItem has no ambient type here
 	item: any;
-	// biome-ignore lint/suspicious/noExplicitAny: St.Label has no ambient type here
 	label: any;
-	// biome-ignore lint/suspicious/noExplicitAny: Sparkline has no ambient type here
 	sparkline: any;
 	historyCategory: string;
 	historyKey: string;
 }
 
+/**
+ * Tracks a rolling ceiling for an unbounded rate so its meter still conveys
+ * "busy vs idle" without a fixed link-speed assumption.
+ */
+class RateScale {
+	private ceiling = RATE_CEILING_FLOOR;
+
+	fractionOf(bps: number): number {
+		this.ceiling = Math.max(RATE_CEILING_FLOOR, this.ceiling * RATE_CEILING_DECAY, bps);
+		return bps / this.ceiling;
+	}
+}
+
+function sortMounts(mounts: string[]): string[] {
+	return [...mounts].sort((a, b) => {
+		if (a === "/") return -1;
+		if (b === "/") return 1;
+		return a.localeCompare(b);
+	});
+}
+
 class RealVitalsIndicator {
-	private readonly button: InstanceType<typeof PanelMenu.Button>;
-	private readonly label: InstanceType<typeof St.Label>;
+	private readonly button: any;
+	private readonly panelBox: any;
+
+	private readonly cpuGroup = new PanelGroup("cpu-symbolic");
+	private readonly cpuBar: any;
+	private readonly cpuValue: ValueLabel;
+	private readonly cpuSmoother = new Smoother(CPU_SMOOTHING);
+
+	private readonly memGroup = new PanelGroup("memory-symbolic");
+	private readonly memBar: any;
+	private readonly memValue: ValueLabel;
+	private readonly memSmoother = new Smoother(MEMORY_SMOOTHING);
+
+	private readonly netGroup = new PanelGroup("network-symbolic");
+	private readonly netBar: any;
+	private readonly netRxValue: ValueLabel;
+	private readonly netTxValue: ValueLabel;
+	private readonly netRxSmoother = new Smoother(RATE_SMOOTHING);
+	private readonly netTxSmoother = new Smoother(RATE_SMOOTHING);
+	private readonly netScale = new RateScale();
+	private readonly netStats = new Map<string, NetStats>();
+
+	private readonly ioGroup = new PanelGroup("disk-io-symbolic");
+	private readonly ioBar: any;
+	private readonly ioValue: ValueLabel;
+	private readonly ioSmoother = new Smoother(RATE_SMOOTHING);
+	private readonly ioScale = new RateScale();
+	private readonly diskIo = new Map<string, number>();
+
+	private readonly diskEntries = new Map<string, DiskPanelEntry>();
 	private readonly rows = new Map<string, VitalsMenuRow>();
-	private proxy: VitalsProxy | null = null;
 	private readonly dbusSignalIds: number[] = [];
 	private readonly gobjectSignalIds: number[] = [];
+	private proxy: VitalsProxy | null = null;
 	private diskDisplay = "free_gib";
 
 	constructor() {
 		this.button = new PanelMenu.Button(0.0, "real-vitals", false);
-		this.label = new St.Label({
-			text: "…",
-			y_align: Clutter.ActorAlign.CENTER,
+		this.button.add_style_class_name("real-vitals-button");
+
+		this.cpuBar = this.cpuGroup.addBar();
+		this.cpuValue = this.cpuGroup.addValue();
+
+		this.memBar = this.memGroup.addBar();
+		this.memValue = this.memGroup.addValue();
+
+		this.netBar = this.netGroup.addBar();
+		this.netRxValue = this.netGroup.addRate();
+		this.netTxValue = this.netGroup.addRate();
+
+		this.ioBar = this.ioGroup.addBar();
+		this.ioValue = this.ioGroup.addValue();
+
+		this.panelBox = new St.BoxLayout({
+			vertical: false,
+			style_class: "real-vitals-panel",
 		});
-		this.button.add_child(this.label);
+		for (const group of [this.cpuGroup, this.memGroup, this.netGroup, this.ioGroup]) {
+			this.panelBox.add_child(group.actor);
+		}
+		this.button.add_child(this.panelBox);
+		this.setOffline();
+
 		this.button.menu.connect("open-state-changed", (_menu: unknown, open: boolean) => {
 			if (open) this.refreshSparklines();
 		});
-		Main.panel.addToStatusArea("real-vitals", this.button);
+
+		// Vitals lived at the end of the left box; match it rather than crowding
+		// the system indicators on the right.
+		const leftBox = Main.panel._leftBox;
+		const position = leftBox ? leftBox.get_n_children() : 1;
+		Main.panel.addToStatusArea("real-vitals", this.button, position, "left");
 	}
 
 	async attach(): Promise<void> {
 		try {
 			this.proxy = await connectVitalsProxy();
 		} catch (error) {
-			this.label.set_text("vitals: offline");
+			this.setOffline();
 			logError(error, "real-vitals: failed to connect to real-vitalsd");
 			return;
 		}
@@ -73,73 +148,178 @@ class RealVitalsIndicator {
 		this.wireSignals(this.proxy);
 	}
 
+	private setOffline(): void {
+		this.cpuValue.set(NO_VALUE);
+		this.memValue.set(NO_VALUE);
+		this.netRxValue.set(`↓${NO_VALUE}`);
+		this.netTxValue.set(`↑${NO_VALUE}`);
+		this.ioValue.set(NO_VALUE);
+		for (const entry of this.diskEntries.values()) {
+			entry.value.set(NO_VALUE);
+		}
+	}
+
 	private renderInitialState(proxy: VitalsProxy): void {
 		this.diskDisplay = proxy.DiskDisplay;
-		this.updateSummary(proxy.CpuPercent, proxy.MemUsedBytes, proxy.MemTotalBytes);
+		this.updateCpu(proxy.CpuPercent);
+		this.updateMemory(proxy.MemUsedBytes, proxy.MemTotalBytes);
 
 		for (const [iface, stats] of Object.entries(proxy.NetInterfaces)) {
+			this.netStats.set(iface, stats);
 			this.upsertRow(`net:${iface}`, this.formatNetLine(iface, stats), "net_rx", iface);
 		}
-		for (const [mount, stats] of Object.entries(proxy.DiskCapacity)) {
-			this.upsertRow(`disk-cap:${mount}`, this.formatDiskLine(mount, stats), "disk_capacity", mount);
+		this.updateNet();
+
+		for (const [mount, bps] of Object.entries(proxy.DiskThroughput)) {
+			this.diskIo.set(mount, bps);
+			this.upsertRow(`disk-io:${mount}`, this.formatIoLine(mount, bps), "disk_throughput", mount);
 		}
+		this.updateDiskIo();
+
+		for (const mount of sortMounts(Object.keys(proxy.DiskCapacity))) {
+			const stats = proxy.DiskCapacity[mount];
+			if (stats) this.updateDiskCapacity(mount, stats);
+		}
+
+		this.upsertRow("cpu", "CPU", "cpu", "total");
+		this.upsertRow("memory", "Memory", "memory", "used");
 	}
 
 	private wireSignals(proxy: VitalsProxy): void {
 		this.gobjectSignalIds.push(
 			proxy.connect("notify::g-name-owner", (p) => {
-				if (!p.g_name_owner) {
-					this.label.set_text("vitals: offline");
-				}
+				if (!p.g_name_owner) this.setOffline();
+			}),
+		);
+		this.gobjectSignalIds.push(
+			proxy.connect("g-properties-changed", (p) => {
+				this.updateCpu(p.CpuPercent);
+				this.updateMemory(p.MemUsedBytes, p.MemTotalBytes);
 			}),
 		);
 
-		// biome-ignore lint/suspicious/noExplicitAny: payload shape varies per D-Bus signal name
 		this.dbusSignalIds.push(
 			proxy.connectSignal("NetChanged", (_p, _sender, args: any[]) => {
 				const [iface, rxBps, txBps] = args as [string, number, number];
+				this.netStats.set(iface, [rxBps, txBps]);
+				this.updateNet();
 				this.upsertRow(`net:${iface}`, this.formatNetLine(iface, [rxBps, txBps]), "net_rx", iface);
 			}),
 		);
 		this.dbusSignalIds.push(
 			proxy.connectSignal("NetInterfaceRemoved", (_p, _sender, args: any[]) => {
 				const [iface] = args as [string];
+				this.netStats.delete(iface);
+				this.updateNet();
 				this.removeRow(`net:${iface}`);
+			}),
+		);
+		this.dbusSignalIds.push(
+			proxy.connectSignal("DiskThroughputUpdated", (_p, _sender, args: any[]) => {
+				const [mount, ioBps] = args as [string, number];
+				this.diskIo.set(mount, ioBps);
+				this.updateDiskIo();
+				this.upsertRow(`disk-io:${mount}`, this.formatIoLine(mount, ioBps), "disk_throughput", mount);
 			}),
 		);
 		this.dbusSignalIds.push(
 			proxy.connectSignal("DiskCapacityUpdated", (_p, _sender, args: any[]) => {
 				const [mount, freeBytes, totalBytes] = args as [string, number, number];
-				this.upsertRow(`disk-cap:${mount}`, this.formatDiskLine(mount, [freeBytes, totalBytes]), "disk_capacity", mount);
+				this.updateDiskCapacity(mount, [freeBytes, totalBytes]);
 			}),
 		);
 		this.dbusSignalIds.push(
 			proxy.connectSignal("DiskMountRemoved", (_p, _sender, args: any[]) => {
 				const [mount] = args as [string];
+				this.diskIo.delete(mount);
+				this.updateDiskIo();
+				this.removeDiskEntry(mount);
 				this.removeRow(`disk-cap:${mount}`);
-			}),
-		);
-
-		// CpuPercent/MemUsedBytes/MemTotalBytes ride the standard PropertiesChanged
-		// mechanism rather than a custom signal.
-		this.gobjectSignalIds.push(
-			proxy.connect("g-properties-changed", (p) => {
-				this.updateSummary(p.CpuPercent, p.MemUsedBytes, p.MemTotalBytes);
+				this.removeRow(`disk-io:${mount}`);
 			}),
 		);
 	}
 
-	private updateSummary(cpuPercent: number, memUsed: number, memTotal: number): void {
-		const memPercent = memTotal > 0 ? (memUsed / memTotal) * 100 : 0;
-		this.label.set_text(`${cpuPercent.toFixed(0)}%  ${memPercent.toFixed(0)}%`);
+	private updateCpu(percent: number): void {
+		this.cpuSmoother.push(percent);
+		this.cpuValue.set(formatPercent(this.cpuSmoother.display).padStart(5, " "));
+		this.cpuBar.setFraction(percent / 100);
+	}
+
+	private updateMemory(used: number, total: number): void {
+		if (total <= 0) return;
+		this.memSmoother.push(used);
+		this.memValue.set(formatBytes(total - this.memSmoother.display));
+		this.memBar.setFraction(used / total);
+	}
+
+	private updateNet(): void {
+		let rx = 0;
+		let tx = 0;
+		for (const [ifaceRx, ifaceTx] of this.netStats.values()) {
+			rx += ifaceRx;
+			tx += ifaceTx;
+		}
+		this.netRxSmoother.push(rx);
+		this.netTxSmoother.push(tx);
+		this.netRxValue.set(`↓${formatBytes(this.netRxSmoother.display)}`);
+		this.netTxValue.set(`↑${formatBytes(this.netTxSmoother.display)}`);
+		this.netBar.setFraction(this.netScale.fractionOf(rx + tx));
+	}
+
+	private updateDiskIo(): void {
+		let total = 0;
+		for (const bps of this.diskIo.values()) {
+			total += bps;
+		}
+		this.ioSmoother.push(total);
+		this.ioValue.set(formatBytes(this.ioSmoother.display));
+		this.ioBar.setFraction(this.ioScale.fractionOf(total));
+	}
+
+	private updateDiskCapacity(mount: string, [free, total]: DiskCapacityStats): void {
+		this.upsertRow(`disk-cap:${mount}`, this.formatDiskLine(mount, [free, total]), "disk_capacity", mount);
+		if (total < MIN_PANEL_DISK_BYTES) return;
+
+		let entry = this.diskEntries.get(mount);
+		if (!entry) {
+			const group = new PanelGroup("disk-symbolic");
+			const bar = group.addBar();
+			group.addTag(shortMountName(mount));
+			const value = group.addValue();
+			this.panelBox.add_child(group.actor);
+			entry = { group, bar, value };
+			this.diskEntries.set(mount, entry);
+		}
+
+		entry.value.set(formatBytes(free));
+		entry.bar.setFraction((total - free) / total);
+	}
+
+	private removeDiskEntry(mount: string): void {
+		const entry = this.diskEntries.get(mount);
+		if (!entry) return;
+		entry.group.destroy();
+		this.diskEntries.delete(mount);
 	}
 
 	private formatNetLine(iface: string, [rxBps, txBps]: NetStats): string {
-		return `${iface}  ↓${formatBps(rxBps)}  ↑${formatBps(txBps)}`;
+		return `${iface}  ↓${formatBytes(rxBps)}/s  ↑${formatBytes(txBps)}/s`;
+	}
+
+	private formatIoLine(mount: string, ioBps: number): string {
+		return `${mount}  ${formatBytes(ioBps)}/s`;
 	}
 
 	private formatDiskLine(mount: string, [free, total]: DiskCapacityStats): string {
-		return `${mount}  ${formatDiskCapacity(free, total, this.diskDisplay)}`;
+		switch (this.diskDisplay) {
+			case "used_gib":
+				return `${mount}  ${formatBytes(total - free)} used`;
+			case "percent":
+				return `${mount}  ${formatPercent(((total - free) / total) * 100)}`;
+			default:
+				return `${mount}  ${formatBytes(free)} free`;
+		}
 	}
 
 	private upsertRow(key: string, text: string, historyCategory: string, historyKey: string): void {
@@ -149,10 +329,21 @@ class RealVitalsIndicator {
 			return;
 		}
 
-		const item = new PopupMenu.PopupBaseMenuItem({ reactive: false, can_focus: false });
+		const item = new PopupMenu.PopupBaseMenuItem({
+			reactive: false,
+			can_focus: false,
+		});
 		const box = new St.BoxLayout({ vertical: false, x_expand: true });
-		const label = new St.Label({ text, x_expand: true, y_align: Clutter.ActorAlign.CENTER });
-		const sparkline = new Sparkline({ width: SPARKLINE_WIDTH, height: SPARKLINE_HEIGHT });
+		const label = new St.Label({
+			text,
+			style_class: "real-vitals-menu-label",
+			x_expand: true,
+			y_align: Clutter.ActorAlign.CENTER,
+		});
+		const sparkline = new Sparkline({
+			width: SPARKLINE_WIDTH,
+			height: SPARKLINE_HEIGHT,
+		});
 		box.add_child(label);
 		box.add_child(sparkline);
 		item.add_child(box);
