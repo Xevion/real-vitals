@@ -16,6 +16,25 @@ pub type NetStats = (u64, u64);
 /// free_bytes, total_bytes
 pub type DiskCapacityStats = (u64, u64);
 
+/// Retention window per history category, exposed so plots track the actual
+/// buffer span rather than an assumed constant.
+fn history_windows(cfg: &Config) -> HashMap<String, u64> {
+    HashMap::from([
+        ("cpu".to_string(), cfg.cpu.history_retention_secs),
+        ("memory".to_string(), cfg.memory.history_retention_secs),
+        ("net_rx".to_string(), cfg.network.history_retention_secs),
+        ("net_tx".to_string(), cfg.network.history_retention_secs),
+        (
+            "disk_capacity".to_string(),
+            cfg.disk.capacity_retention_secs,
+        ),
+        (
+            "disk_throughput".to_string(),
+            cfg.disk.throughput_retention_secs,
+        ),
+    ])
+}
+
 pub struct Vitals {
     pub cpu_percent: f64,
     pub mem_used_bytes: u64,
@@ -26,6 +45,7 @@ pub struct Vitals {
     pub disk_throughput: HashMap<String, u64>,
     pub disk_labels: HashMap<String, String>,
     pub disk_display: String,
+    pub history_windows: HashMap<String, u64>,
     pub history: Arc<Mutex<HistoryStore>>,
     pub config_path: PathBuf,
     pub config_tx: watch::Sender<Config>,
@@ -48,6 +68,7 @@ impl Vitals {
             disk_throughput: HashMap::new(),
             disk_labels: HashMap::new(),
             disk_display: initial_config.disk.display.as_str().to_string(),
+            history_windows: history_windows(initial_config),
             history,
             config_path,
             config_tx,
@@ -108,6 +129,13 @@ impl Vitals {
         self.disk_display.clone()
     }
 
+    /// History category to its retention window in seconds. Keys match the
+    /// category argument of GetHistory.
+    #[zbus(property)]
+    fn history_windows(&self) -> HashMap<String, u64> {
+        self.history_windows.clone()
+    }
+
     #[zbus(signal)]
     pub async fn net_changed(
         emitter: &SignalEmitter<'_>,
@@ -151,7 +179,7 @@ impl Vitals {
     -> zbus::Result<()>;
 
     /// Returns (timestamp, value) samples for the given category/key sparkline.
-    /// category is one of: cpu, memory, net, disk_capacity, disk_throughput.
+    /// category is one of: cpu, memory, net_rx, net_tx, disk_capacity, disk_throughput.
     async fn get_history(&self, category: String, key: String) -> Vec<(u64, f64)> {
         self.history.lock().await.get(&category, &key)
     }
@@ -165,6 +193,9 @@ impl Vitals {
 
         self.disk_display = new_config.disk.display.as_str().to_string();
         let _ = self.disk_display_changed(&emitter).await;
+
+        self.history_windows = history_windows(&new_config);
+        let _ = self.history_windows_changed(&emitter).await;
 
         self.config_tx
             .send(new_config)

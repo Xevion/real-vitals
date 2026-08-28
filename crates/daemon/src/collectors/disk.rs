@@ -4,10 +4,10 @@ use nix::sys::statvfs::statvfs;
 use tracing::warn;
 
 use crate::config::{DiskConfig, DiskMode};
-use crate::dbus::{Vitals, VitalsSignals};
+use crate::dbus::VitalsSignals;
 use crate::error::{CollectorError, Result};
 
-use super::{CollectorContext, buffer_capacity, make_interval};
+use super::{CollectorContext, buffer_capacity, crossed_threshold, make_interval, with_vitals};
 
 const PROC_MOUNTS: &str = "/proc/mounts";
 const PROC_DISKSTATS: &str = "/proc/diskstats";
@@ -211,50 +211,32 @@ fn read_diskstats_sectors() -> Result<HashMap<String, u64>> {
 }
 
 async fn emit_mount_added(ctx: &CollectorContext, mount: &str) {
-    if let Ok(iface_ref) = ctx
-        .connection
-        .object_server()
-        .interface::<_, Vitals>(crate::dbus::OBJECT_PATH)
-        .await
-    {
+    with_vitals(ctx, async |iface_ref| {
         let _ = iface_ref.disk_mount_added(mount.to_string()).await;
-    }
+    })
+    .await;
 }
 
 async fn emit_mount_removed(ctx: &CollectorContext, mount: &str) {
-    if let Ok(iface_ref) = ctx
-        .connection
-        .object_server()
-        .interface::<_, Vitals>(crate::dbus::OBJECT_PATH)
-        .await
-    {
+    with_vitals(ctx, async |iface_ref| {
         let _ = iface_ref.disk_mount_removed(mount.to_string()).await;
-    }
+    })
+    .await;
 }
 
 async fn publish_label(ctx: &CollectorContext, mount: &str, label: String) {
-    if let Ok(iface_ref) = ctx
-        .connection
-        .object_server()
-        .interface::<_, Vitals>(crate::dbus::OBJECT_PATH)
-        .await
-    {
+    with_vitals(ctx, async |iface_ref| {
         let mut iface = iface_ref.get_mut().await;
-        if iface.disk_labels.get(mount) == Some(&label) {
+        if iface.disk_labels.insert(mount.to_string(), label.clone()) == Some(label) {
             return;
         }
-        iface.disk_labels.insert(mount.to_string(), label);
         let _ = iface.disk_labels_changed(iface_ref.signal_emitter()).await;
-    }
+    })
+    .await;
 }
 
 async fn emit_capacity_changed(ctx: &CollectorContext, mount: &str, free: u64, total: u64) {
-    if let Ok(iface_ref) = ctx
-        .connection
-        .object_server()
-        .interface::<_, Vitals>(crate::dbus::OBJECT_PATH)
-        .await
-    {
+    with_vitals(ctx, async |iface_ref| {
         {
             let mut iface = iface_ref.get_mut().await;
             iface.disk_capacity.insert(mount.to_string(), (free, total));
@@ -262,16 +244,12 @@ async fn emit_capacity_changed(ctx: &CollectorContext, mount: &str, free: u64, t
         let _ = iface_ref
             .disk_capacity_updated(mount.to_string(), free, total)
             .await;
-    }
+    })
+    .await;
 }
 
 async fn emit_throughput_changed(ctx: &CollectorContext, mount: &str, io_bps: u64) {
-    if let Ok(iface_ref) = ctx
-        .connection
-        .object_server()
-        .interface::<_, Vitals>(crate::dbus::OBJECT_PATH)
-        .await
-    {
+    with_vitals(ctx, async |iface_ref| {
         {
             let mut iface = iface_ref.get_mut().await;
             iface.disk_throughput.insert(mount.to_string(), io_bps);
@@ -279,7 +257,8 @@ async fn emit_throughput_changed(ctx: &CollectorContext, mount: &str, io_bps: u6
         let _ = iface_ref
             .disk_throughput_updated(mount.to_string(), io_bps)
             .await;
-    }
+    })
+    .await;
 }
 
 pub async fn run_capacity(mut ctx: CollectorContext) {
@@ -309,10 +288,10 @@ pub async fn run_capacity(mut ctx: CollectorContext) {
                         Ok((free, total)) => {
                             publish_label(&ctx, &m.mount_point, resolve_label(&cfg, m, &labels)).await;
                             let is_new = !known.contains_key(&m.mount_point);
-                            let changed = known
-                                .get(&m.mount_point)
-                                .map(|(f, t)| f.abs_diff(free) >= cfg.capacity_change_threshold_bytes || *t != total)
-                                .unwrap_or(true);
+                            let threshold = cfg.capacity_change_threshold_bytes as f64;
+                            let changed = known.get(&m.mount_point).is_none_or(|&(f, t)| {
+                                t != total || crossed_threshold(Some(f as f64), free as f64, threshold)
+                            });
 
                             let cap = buffer_capacity(cfg.capacity_retention_secs, cfg.capacity_interval_secs * 1000);
                             ctx.history.lock().await.push("disk_capacity", &m.mount_point, free as f64, cap);
@@ -374,8 +353,8 @@ pub async fn run_throughput(mut ctx: CollectorContext) {
                     ctx.history.lock().await.push("disk_throughput", &m.mount_point, io_bps as f64, cap);
 
                     let last = last_emitted.get(&m.mount_point).copied();
-                    let changed = last.map(|l| l.abs_diff(io_bps) >= cfg.throughput_change_threshold_bps).unwrap_or(true);
-                    if changed {
+                    let threshold = cfg.throughput_change_threshold_bps as f64;
+                    if crossed_threshold(last.map(|l| l as f64), io_bps as f64, threshold) {
                         emit_throughput_changed(&ctx, &m.mount_point, io_bps).await;
                         last_emitted.insert(m.mount_point.clone(), io_bps);
                     }

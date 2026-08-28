@@ -35,12 +35,12 @@ impl RingBuffer {
     }
 }
 
-/// Per-(category, key) ring buffers backing sparkline history. Retention is
+/// Per-category, per-key ring buffers backing sparkline history. Retention is
 /// fixed at buffer creation from the config in effect at the time; a later
 /// config reload only changes retention for keys created after the reload.
 #[derive(Default)]
 pub struct HistoryStore {
-    buffers: HashMap<(String, String), RingBuffer>,
+    buffers: HashMap<String, HashMap<String, RingBuffer>>,
 }
 
 impl HistoryStore {
@@ -49,22 +49,35 @@ impl HistoryStore {
     }
 
     pub fn push(&mut self, category: &str, key: &str, value: f64, capacity: usize) {
+        // Fast path: skip allocating owned keys once the buffer already exists.
+        if let Some(buffer) = self
+            .buffers
+            .get_mut(category)
+            .and_then(|keys| keys.get_mut(key))
+        {
+            buffer.push(value);
+            return;
+        }
         self.buffers
-            .entry((category.to_string(), key.to_string()))
+            .entry(category.to_string())
+            .or_default()
+            .entry(key.to_string())
             .or_insert_with(|| RingBuffer::new(capacity))
             .push(value);
     }
 
     pub fn get(&self, category: &str, key: &str) -> Vec<(u64, f64)> {
         self.buffers
-            .get(&(category.to_string(), key.to_string()))
+            .get(category)
+            .and_then(|keys| keys.get(key))
             .map(RingBuffer::as_vec)
             .unwrap_or_default()
     }
 
     pub fn remove(&mut self, category: &str, key: &str) {
-        self.buffers
-            .remove(&(category.to_string(), key.to_string()));
+        if let Some(keys) = self.buffers.get_mut(category) {
+            keys.remove(key);
+        }
     }
 }
 

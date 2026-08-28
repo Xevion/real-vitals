@@ -35,6 +35,7 @@ const RATE_CEILING_DECAY = 0.995;
 /** Readings redraw at most this often, however fast the daemon pushes. */
 const VIEW_REFRESH_US = 200_000;
 
+/** Fallback plot windows, used only until the daemon reports its own retention. */
 const FAST_WINDOW_SECS = 60;
 const CAPACITY_WINDOW_SECS = 1800;
 
@@ -134,6 +135,7 @@ class RealVitalsIndicator {
 	private proxy: VitalsProxy | null = null;
 	private diskLabels: Record<string, string> = {};
 	private netLabels: Record<string, string> = {};
+	private historyWindows: Record<string, number> = {};
 	private lastViewRefresh = 0;
 
 	constructor() {
@@ -210,6 +212,7 @@ class RealVitalsIndicator {
 	private applySnapshot(state: VitalsSnapshot, initial: boolean): void {
 		if (state.diskLabels) this.applyDiskLabels(state.diskLabels);
 		if (state.netLabels) this.netLabels = state.netLabels;
+		if (state.historyWindows) this.historyWindows = state.historyWindows;
 		if (state.cpuPercent !== null) this.updateCpu(state.cpuPercent);
 		if (state.memUsedBytes !== null && state.memTotalBytes !== null) {
 			this.updateMemory(state.memUsedBytes, state.memTotalBytes);
@@ -291,7 +294,7 @@ class RealVitalsIndicator {
 		this.cpuSmoother.push(percent);
 		this.cpuValue.set(formatPercent(this.cpuSmoother.display));
 		this.cpuBar.setFraction(percent / 100);
-		this.store.push("cpu", FAST_WINDOW_SECS, percent);
+		this.store.push("cpu", this.windowFor("cpu", FAST_WINDOW_SECS), percent);
 		this.refreshLiveViews();
 	}
 
@@ -302,7 +305,7 @@ class RealVitalsIndicator {
 		this.memSmoother.push(used);
 		this.memValue.set(formatBytes(total - this.memSmoother.display));
 		this.memBar.setFraction(used / total);
-		this.store.push("memory", FAST_WINDOW_SECS, used);
+		this.store.push("memory", this.windowFor("memory", FAST_WINDOW_SECS), used);
 		this.refreshLiveViews();
 	}
 
@@ -313,8 +316,9 @@ class RealVitalsIndicator {
 		this.netRxValue.set(formatBytes(this.netRxSmoother.display));
 		this.netTxValue.set(formatBytes(this.netTxSmoother.display));
 		this.netBar.setFraction(this.netScale.fractionOf(rx + tx));
-		this.store.push("net.rx", FAST_WINDOW_SECS, rx);
-		this.store.push("net.tx", FAST_WINDOW_SECS, tx);
+		const window = this.windowFor("net_rx", FAST_WINDOW_SECS);
+		this.store.push("net.rx", window, rx);
+		this.store.push("net.tx", window, tx);
 		this.refreshLiveViews();
 	}
 
@@ -323,13 +327,13 @@ class RealVitalsIndicator {
 		this.ioSmoother.push(total);
 		this.ioValue.set(formatBytes(this.ioSmoother.display));
 		this.ioBar.setFraction(this.ioScale.fractionOf(total));
-		this.store.push("io", FAST_WINDOW_SECS, total);
+		this.store.push("io", this.windowFor("disk_throughput", FAST_WINDOW_SECS), total);
 		this.refreshLiveViews();
 	}
 
 	private updateDiskCapacity(mount: string, [free, total]: DiskCapacityStats): void {
 		this.diskCapacity.set(mount, [free, total]);
-		this.store.push(diskId(mount), CAPACITY_WINDOW_SECS, free);
+		this.store.push(diskId(mount), this.windowFor("disk_capacity", CAPACITY_WINDOW_SECS), free);
 
 		let entry = this.diskEntries.get(mount);
 		if (!entry) {
@@ -368,6 +372,11 @@ class RealVitalsIndicator {
 
 	private netName(iface: string): string {
 		return this.netLabels[iface] ?? iface;
+	}
+
+	/** Plot window for a daemon history category, falling back until it reports one. */
+	private windowFor(category: string, fallback: number): number {
+		return this.historyWindows[category] ?? fallback;
 	}
 
 	private netTotals(): [number, number] {
@@ -446,7 +455,7 @@ class RealVitalsIndicator {
 				{ label: "Idle", readings: [{ value: `${Math.max(0, 100 - this.cpuRaw).toFixed(1)}%`, width: W_PERCENT }] },
 			],
 			series: [{ id: "cpu", label: "Busy", tone: "neutral", seed: { category: "cpu", key: "total" } }],
-			windowSecs: FAST_WINDOW_SECS,
+			windowSecs: this.windowFor("cpu", FAST_WINDOW_SECS),
 			zeroBased: true,
 		};
 	}
@@ -465,7 +474,7 @@ class RealVitalsIndicator {
 				{ label: "Total", readings: [bytes(this.memTotal), note("")] },
 			],
 			series: [{ id: "memory", label: "Used", tone: "neutral", seed: { category: "memory", key: "used" } }],
-			windowSecs: FAST_WINDOW_SECS,
+			windowSecs: this.windowFor("memory", FAST_WINDOW_SECS),
 			zeroBased: false,
 		};
 	}
@@ -492,7 +501,7 @@ class RealVitalsIndicator {
 				{ id: "net.rx", label: "↓ Download", tone: "down" },
 				{ id: "net.tx", label: "↑ Upload", tone: "up" },
 			],
-			windowSecs: FAST_WINDOW_SECS,
+			windowSecs: this.windowFor("net_rx", FAST_WINDOW_SECS),
 			zeroBased: true,
 		};
 	}
@@ -512,7 +521,7 @@ class RealVitalsIndicator {
 			fraction: null,
 			rows,
 			series: [{ id: "io", label: "Throughput", tone: "neutral" }],
-			windowSecs: FAST_WINDOW_SECS,
+			windowSecs: this.windowFor("disk_throughput", FAST_WINDOW_SECS),
 			zeroBased: true,
 		};
 	}
@@ -534,7 +543,7 @@ class RealVitalsIndicator {
 				{ label: "Mounted at", readings: [{ value: mount, width: W_NATURAL }] },
 			],
 			series: [{ id: diskId(mount), label: "Free", tone: "neutral", seed: { category: "disk_capacity", key: mount } }],
-			windowSecs: CAPACITY_WINDOW_SECS,
+			windowSecs: this.windowFor("disk_capacity", CAPACITY_WINDOW_SECS),
 			zeroBased: false,
 		};
 	}

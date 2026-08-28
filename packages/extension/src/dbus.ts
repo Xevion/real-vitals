@@ -15,6 +15,7 @@ const INTERFACE_XML = `
     <property name="DiskThroughput" type="a{st}" access="read"/>
     <property name="DiskLabels" type="a{ss}" access="read"/>
     <property name="DiskDisplay" type="s" access="read"/>
+    <property name="HistoryWindows" type="a{st}" access="read"/>
     <signal name="NetChanged">
       <arg type="s" name="iface"/>
       <arg type="t" name="rxBps"/>
@@ -74,6 +75,7 @@ export interface VitalsProxy {
 	readonly DiskThroughput: Record<string, number> | null;
 	readonly DiskLabels: Record<string, string> | null;
 	readonly DiskDisplay: string | null;
+	readonly HistoryWindows: Record<string, number> | null;
 	readonly g_name_owner: string | null;
 
 	GetHistoryRemote(
@@ -116,6 +118,7 @@ export interface VitalsSnapshot {
 	diskCapacity: Record<string, DiskCapacityStats> | null;
 	diskThroughput: Record<string, number> | null;
 	diskLabels: Record<string, string> | null;
+	historyWindows: Record<string, number> | null;
 }
 
 function num(value: number | null | undefined): number | null {
@@ -141,6 +144,7 @@ export function snapshot(proxy: VitalsProxy): VitalsSnapshot {
 		diskCapacity: map(proxy.DiskCapacity),
 		diskThroughput: map(proxy.DiskThroughput),
 		diskLabels: map(proxy.DiskLabels),
+		historyWindows: map(proxy.HistoryWindows),
 	};
 }
 

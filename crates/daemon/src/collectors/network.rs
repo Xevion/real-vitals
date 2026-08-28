@@ -6,12 +6,11 @@ use netlink_packet_route::RouteNetlinkMessage;
 use netlink_packet_route::link::{LinkAttribute, LinkMessage};
 use rtnetlink::{MulticastGroup, new_connection, new_multicast_connection};
 use tracing::warn;
-use zbus::object_server::InterfaceRef;
 
 use crate::config::{NetworkConfig, NetworkMode};
-use crate::dbus::{Vitals, VitalsSignals};
+use crate::dbus::VitalsSignals;
 
-use super::{CollectorContext, buffer_capacity, crossed_threshold, make_interval};
+use super::{CollectorContext, buffer_capacity, crossed_threshold, make_interval, with_vitals};
 
 const VIRTUAL_PREFIXES: &[&str] = &["lo", "docker", "veth", "br-", "virbr", "tun", "tap"];
 const SYS_CLASS_NET: &str = "/sys/class/net";
@@ -107,18 +106,6 @@ async fn poll_stats(
         }
     }
     Ok(out)
-}
-
-/// Runs `f` against the exported Vitals interface; a no-op once it is gone.
-async fn with_vitals(ctx: &CollectorContext, f: impl AsyncFnOnce(InterfaceRef<Vitals>)) {
-    if let Ok(iface_ref) = ctx
-        .connection
-        .object_server()
-        .interface::<_, Vitals>(crate::dbus::OBJECT_PATH)
-        .await
-    {
-        f(iface_ref).await;
-    }
 }
 
 async fn emit_iface_added(ctx: &CollectorContext, name: &str) {

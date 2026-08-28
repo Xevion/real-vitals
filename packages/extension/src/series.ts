@@ -14,7 +14,14 @@ export interface Sample {
 export class Series {
 	private samples: Sample[] = [];
 
-	constructor(readonly windowMs: number) {}
+	constructor(private windowMs: number) {}
+
+	/** The daemon's retention is hot-reloadable, so the window can move under us. */
+	setWindow(windowMs: number): void {
+		if (windowMs === this.windowMs) return;
+		this.windowMs = windowMs;
+		this.trim();
+	}
 
 	seed(history: HistorySample[]): void {
 		if (history.length === 0) return;
@@ -80,7 +87,10 @@ export class SeriesStore {
 
 	private ensure(id: string, windowSecs: number): Series {
 		const existing = this.series.get(id);
-		if (existing) return existing;
+		if (existing) {
+			existing.setWindow(windowSecs * 1000);
+			return existing;
+		}
 		const created = new Series(windowSecs * 1000);
 		this.series.set(id, created);
 		return created;

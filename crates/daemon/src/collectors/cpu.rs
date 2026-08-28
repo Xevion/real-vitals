@@ -1,9 +1,8 @@
 use tracing::warn;
 
-use crate::dbus::Vitals;
 use crate::error::{CollectorError, Result};
 
-use super::{CollectorContext, buffer_capacity, crossed_threshold, make_interval};
+use super::{CollectorContext, buffer_capacity, crossed_threshold, make_interval, with_vitals};
 
 const PROC_STAT: &str = "/proc/stat";
 
@@ -67,13 +66,11 @@ pub async fn run(mut ctx: CollectorContext) {
                                 ctx.history.lock().await.push("cpu", "total", percent, cap);
 
                                 if crossed_threshold(last_emitted, percent, cfg.change_threshold_percent) {
-                                    if let Ok(iface_ref) = ctx.connection.object_server()
-                                        .interface::<_, Vitals>(crate::dbus::OBJECT_PATH).await
-                                    {
+                                    with_vitals(&ctx, async |iface_ref| {
                                         let mut iface = iface_ref.get_mut().await;
                                         iface.cpu_percent = percent;
                                         let _ = iface.cpu_percent_changed(iface_ref.signal_emitter()).await;
-                                    }
+                                    }).await;
                                     last_emitted = Some(percent);
                                 }
                             }

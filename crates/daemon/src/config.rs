@@ -160,3 +160,23 @@ pub fn load(path: &Path) -> Result<Config, Box<figment::Error>> {
         .extract()
         .map_err(Box::new)
 }
+
+#[cfg(test)]
+mod tests {
+    use assert2::check;
+
+    use super::*;
+
+    /// The example is the documented reference for every tunable, so a key that
+    /// no longer deserializes should fail here rather than in a user's config.
+    #[test]
+    fn example_config_matches_the_current_schema() {
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/real-vitals.example.toml");
+        let cfg = load(&path).expect("example config should parse against the current schema");
+
+        check!(cfg.network.hide_inactive);
+        check!(cfg.disk.display == DiskDisplay::FreeGib);
+        check!(cfg.cpu.interval_ms == 100);
+    }
+}

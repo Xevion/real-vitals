@@ -1,9 +1,8 @@
 use tracing::warn;
 
-use crate::dbus::Vitals;
 use crate::error::{CollectorError, Result};
 
-use super::{CollectorContext, buffer_capacity, crossed_threshold, make_interval};
+use super::{CollectorContext, buffer_capacity, crossed_threshold, make_interval, with_vitals};
 
 const PROC_MEMINFO: &str = "/proc/meminfo";
 
@@ -58,15 +57,13 @@ pub async fn run(mut ctx: CollectorContext) {
                         ctx.history.lock().await.push("memory", "used", used as f64, cap);
 
                         if crossed_threshold(last_emitted, used as f64, cfg.change_threshold_bytes as f64) {
-                            if let Ok(iface_ref) = ctx.connection.object_server()
-                                .interface::<_, Vitals>(crate::dbus::OBJECT_PATH).await
-                            {
+                            with_vitals(&ctx, async |iface_ref| {
                                 let mut iface = iface_ref.get_mut().await;
                                 iface.mem_used_bytes = used;
                                 iface.mem_total_bytes = total;
                                 let _ = iface.mem_used_bytes_changed(iface_ref.signal_emitter()).await;
                                 let _ = iface.mem_total_bytes_changed(iface_ref.signal_emitter()).await;
-                            }
+                            }).await;
                             last_emitted = Some(used as f64);
                         }
                     }

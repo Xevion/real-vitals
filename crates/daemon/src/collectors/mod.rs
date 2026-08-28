@@ -10,8 +10,10 @@ use tokio::sync::{Mutex, watch};
 use tokio::time::{Interval, MissedTickBehavior};
 use tokio_util::sync::CancellationToken;
 use zbus::Connection;
+use zbus::object_server::InterfaceRef;
 
 use crate::config::Config;
+use crate::dbus::Vitals;
 use crate::history::HistoryStore;
 
 #[derive(Clone)]
@@ -37,5 +39,17 @@ pub fn crossed_threshold(last: Option<f64>, new: f64, threshold: f64) -> bool {
     match last {
         None => true,
         Some(prev) => (new - prev).abs() >= threshold,
+    }
+}
+
+/// Runs `f` against the exported Vitals interface; a no-op once it is gone.
+pub async fn with_vitals(ctx: &CollectorContext, f: impl AsyncFnOnce(InterfaceRef<Vitals>)) {
+    if let Ok(iface_ref) = ctx
+        .connection
+        .object_server()
+        .interface::<_, Vitals>(crate::dbus::OBJECT_PATH)
+        .await
+    {
+        f(iface_ref).await;
     }
 }

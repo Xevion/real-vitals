@@ -17,6 +17,12 @@ interfaces = []          # only used when mode = "allowlist"
 interval_ms = 200
 history_retention_secs = 60
 change_threshold_bps = 1024 # 1 KiB/s
+hide_inactive = true     # hides operstate "down" links (disabled, not merely unplugged)
+
+# Override the name shown for an interface; without one the daemon classifies it
+# as Ethernet, Wi-Fi, VPN, or a known overlay driver (Tailscale, WireGuard, ...).
+[network.labels]
+# wlp3s0 = "Wi-Fi"
 
 [disk]
 mode = "auto"            # "auto" tracks every real block-device mount; "explicit" uses `mounts` below
@@ -28,3 +34,8 @@ throughput_interval_ms = 200
 throughput_retention_secs = 60
 throughput_change_threshold_bps = 65536 # 64 KiB/s
 display = "free_gib"     # "free_gib" | "used_gib" | "percent" — how the extension renders capacity
+
+# Override the name shown for a mount; without one the daemon uses the volume
+# label, falling back to the trailing path segment.
+[disk.labels]
+# "/mnt/storage" = "Bulk"
