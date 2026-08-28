@@ -14,6 +14,11 @@ check:
 
 test:
     cargo nextest run --workspace
+    cd packages/extension && bunx vitest run
+
+# Re-run the extension tests as files change
+test-watch:
+    cd packages/extension && bunx vitest
 
 fmt:
     cargo fmt
