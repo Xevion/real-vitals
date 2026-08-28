@@ -1,3 +1,4 @@
+import { RenderClock } from "./clock.ts";
 import {
 	connectVitalsProxy,
 	type DiskCapacityStats,
@@ -7,21 +8,25 @@ import {
 	type VitalsProxy,
 	type VitalsSnapshot,
 } from "./dbus.ts";
-import { formatBytes, formatBytesLong, formatPercent, formatRate } from "./format.ts";
 import { VitalsMenu } from "./menu.ts";
+import { CAPACITY_PROFILE, CPU_PROFILE, MEMORY_PROFILE, Metric, MetricGroup, RATE_PROFILE } from "./metric.ts";
 import {
+	asText,
+	asValue,
 	type Reading,
 	type SectionView,
 	type StatRow,
+	type Tone,
 	W_BYTES,
 	W_NATURAL,
 	W_NOTE,
 	W_PERCENT,
 	W_RATE,
 } from "./model.ts";
-import { PanelGroup, type ValueLabel } from "./panel.ts";
+import { PanelGroup, type TextLabel, type ValueLabel } from "./panel.ts";
+import { DETAIL_BYTES, DETAIL_PERCENT, DETAIL_RATE, NOTE_PERCENT } from "./quantize.ts";
+import { AdaptiveScale, FixedScale, NoScale } from "./scale.ts";
 import { SeriesStore } from "./series.ts";
-import { Smoother } from "./smoothing.ts";
 import { Tooltip } from "./widgets.ts";
 
 const { St, GLib } = imports.gi;
@@ -30,10 +35,8 @@ const PanelMenu = imports.ui.panelMenu;
 
 /** Rates are normalised against a rolling ceiling; this is its floor, so idle links read as empty. */
 const RATE_CEILING_FLOOR = 1024 * 1024;
-const RATE_CEILING_DECAY = 0.995;
-
-/** Readings redraw at most this often, however fast the daemon pushes. */
-const VIEW_REFRESH_US = 200_000;
+/** How long a burst keeps inflating the rate bars' ceiling after it has passed. */
+const RATE_CEILING_HALF_LIFE_MS = 20_000;
 
 /** Fallback plot windows, used only until the daemon reports its own retention. */
 const FAST_WINDOW_SECS = 60;
@@ -48,24 +51,18 @@ function diskId(mount: string): string {
 	return `${DISK_PREFIX}${mount}`;
 }
 
-const CPU_SMOOTHING = { window: 15, alpha: 0.35, deadband: 0.75 };
-const MEMORY_SMOOTHING = { window: 5, alpha: 0.5, deadband: 32 * 1024 ** 2 };
-const RATE_SMOOTHING = { window: 5, alpha: 0.45, deadband: 0 };
+function rateScale(): AdaptiveScale {
+	return new AdaptiveScale(RATE_CEILING_FLOOR, RATE_CEILING_HALF_LIFE_MS);
+}
 
 interface DiskPanelEntry {
 	group: PanelGroup;
-	tag: ValueLabel;
+	tag: TextLabel;
 	value: ValueLabel;
 	bar: any;
-}
-
-class RateScale {
-	private ceiling = RATE_CEILING_FLOOR;
-
-	fractionOf(bps: number): number {
-		this.ceiling = Math.max(RATE_CEILING_FLOOR, this.ceiling * RATE_CEILING_DECAY, bps);
-		return bps / this.ceiling;
-	}
+	metric: Metric;
+	scale: FixedScale;
+	total: number;
 }
 
 function sortMounts(mounts: string[]): string[] {
@@ -76,56 +73,75 @@ function sortMounts(mounts: string[]): string[] {
 	});
 }
 
-function bytes(value: number): Reading {
-	return { value: formatBytesLong(value), width: W_BYTES };
+/**
+ * Repeats a panel reading verbatim. Two sticky formatters fed the same number
+ * can hold adjacent bands, and a tooltip disagreeing with the label above it
+ * reads as a bug.
+ */
+function echo(label: ValueLabel, width: number, glyph?: string, tone?: Tone): Reading {
+	return { glyph, tone, readout: asText(label.text), width };
 }
 
-function rate(value: number, glyph?: string, tone?: "down" | "up"): Reading {
-	return { glyph, tone, value: formatRate(value), width: W_RATE };
+function bytes(amount: number): Reading {
+	return { readout: asValue(amount, DETAIL_BYTES), width: W_BYTES };
+}
+
+function rate(amount: number, glyph?: string, tone?: Tone): Reading {
+	return { glyph, tone, readout: asValue(amount, DETAIL_RATE), width: W_RATE };
+}
+
+function percent(amount: number): Reading {
+	return { readout: asValue(amount, DETAIL_PERCENT), width: W_PERCENT };
 }
 
 function note(text: string): Reading {
-	return { value: text, width: W_NOTE };
+	return { readout: asText(text), width: W_NOTE };
 }
 
-function percentOf(part: number, whole: number): string {
-	return whole > 0 ? `${Math.round((part / whole) * 100)}%` : "—";
+/** A share of a whole, shown beside the figure it is a share of. */
+function share(part: number, whole: number): Reading {
+	return {
+		readout: whole > 0 ? asValue((part / whole) * 100, NOTE_PERCENT) : asText("—"),
+		width: W_NOTE,
+	};
 }
 
 class RealVitalsIndicator {
 	private readonly button: any;
 	private readonly panelBox: any;
-	private readonly tooltip = new Tooltip();
+	private readonly clock = new RenderClock();
+	private readonly tooltip = new Tooltip(() => this.clock.wake());
 	private readonly store: SeriesStore;
 	private readonly menu: VitalsMenu;
 
 	private readonly cpuGroup = new PanelGroup("cpu", "cpu-symbolic");
 	private readonly cpuValue: ValueLabel;
 	private readonly cpuBar: any;
-	private readonly cpuSmoother = new Smoother(CPU_SMOOTHING);
-	private cpuRaw = 0;
+	private readonly cpu = new Metric(CPU_PROFILE, new FixedScale(100));
 
 	private readonly memGroup = new PanelGroup("memory", "memory-symbolic");
 	private readonly memValue: ValueLabel;
 	private readonly memBar: any;
-	private readonly memSmoother = new Smoother(MEMORY_SMOOTHING);
-	private memUsed = 0;
+	private readonly memScale = new FixedScale(0);
+	private readonly mem: Metric;
 	private memTotal = 0;
 
 	private readonly netGroup = new PanelGroup("network", "network-symbolic");
 	private readonly netRxValue: ValueLabel;
 	private readonly netTxValue: ValueLabel;
 	private readonly netBar: any;
-	private readonly netRxSmoother = new Smoother(RATE_SMOOTHING);
-	private readonly netTxSmoother = new Smoother(RATE_SMOOTHING);
-	private readonly netScale = new RateScale();
+	private readonly netRx = new Metric(RATE_PROFILE, new NoScale());
+	private readonly netTx = new Metric(RATE_PROFILE, new NoScale());
+	private readonly netTotal = new Metric(RATE_PROFILE, rateScale());
+	private readonly netRxByIface = new MetricGroup(RATE_PROFILE, () => new NoScale());
+	private readonly netTxByIface = new MetricGroup(RATE_PROFILE, () => new NoScale());
 	private readonly netStats = new Map<string, NetStats>();
 
 	private readonly ioGroup = new PanelGroup("disk-io", "disk-io-symbolic");
 	private readonly ioValue: ValueLabel;
 	private readonly ioBar: any;
-	private readonly ioSmoother = new Smoother(RATE_SMOOTHING);
-	private readonly ioScale = new RateScale();
+	private readonly io = new Metric(RATE_PROFILE, rateScale());
+	private readonly ioByMount = new MetricGroup(RATE_PROFILE, () => new NoScale());
 	private readonly diskIo = new Map<string, number>();
 
 	private readonly diskEntries = new Map<string, DiskPanelEntry>();
@@ -136,11 +152,13 @@ class RealVitalsIndicator {
 	private diskLabels: Record<string, string> = {};
 	private netLabels: Record<string, string> = {};
 	private historyWindows: Record<string, number> = {};
-	private lastViewRefresh = 0;
+	private online = false;
 
 	constructor() {
 		this.button = new PanelMenu.Button(0.0, "real-vitals", false);
 		this.button.add_style_class_name("real-vitals-button");
+
+		this.mem = new Metric(MEMORY_PROFILE, this.memScale);
 
 		this.cpuValue = this.cpuGroup.addPercent();
 		this.cpuBar = this.cpuGroup.addBar();
@@ -171,7 +189,10 @@ class RealVitalsIndicator {
 			if (!open) return;
 			this.tooltip.hide();
 			this.menu.present(this.buildViews(), this.sectionUnderPointer());
+			this.clock.wake();
 		});
+
+		this.clock.add((dtMs) => this.paint(dtMs));
 
 		// Vitals lived at the end of the left box; match it rather than crowding
 		// the system indicators on the right.
@@ -198,6 +219,7 @@ class RealVitalsIndicator {
 	}
 
 	private setOffline(): void {
+		this.online = false;
 		this.cpuValue.set(NO_VALUE);
 		this.memValue.set(NO_VALUE);
 		this.netRxValue.set(NO_VALUE);
@@ -206,6 +228,69 @@ class RealVitalsIndicator {
 		for (const entry of this.diskEntries.values()) {
 			entry.value.set(NO_VALUE);
 		}
+	}
+
+	/**
+	 * Advances every metric by the elapsed frame and repaints from the result.
+	 * Samples only set targets; this is the one place anything is written.
+	 * Returns whether anything is still moving, which lets the clock idle down.
+	 */
+	private paint(dtMs: number): boolean {
+		if (!this.online) return false;
+		let moving = this.paintCpu(dtMs);
+		moving = this.paintMemory(dtMs) || moving;
+		moving = this.paintNetwork(dtMs) || moving;
+		moving = this.paintDiskIo(dtMs) || moving;
+		moving = this.paintVolumes(dtMs) || moving;
+		return this.refreshLiveViews() || moving;
+	}
+
+	private paintCpu(dtMs: number): boolean {
+		const moving = this.cpu.advance(dtMs);
+		this.cpuValue.setValue(this.cpu.at("text"));
+		return this.cpuBar.setFraction(this.cpu.fraction, dtMs) || moving;
+	}
+
+	private paintMemory(dtMs: number): boolean {
+		const moving = this.mem.advance(dtMs);
+		this.memValue.setValue(Math.max(0, this.memTotal - this.mem.at("text")));
+		return this.memBar.setFraction(this.mem.fraction, dtMs) || moving;
+	}
+
+	private paintNetwork(dtMs: number): boolean {
+		let moving = this.netRx.advance(dtMs);
+		moving = this.netTx.advance(dtMs) || moving;
+		moving = this.netTotal.advance(dtMs) || moving;
+		moving = this.netRxByIface.advance(dtMs) || moving;
+		moving = this.netTxByIface.advance(dtMs) || moving;
+		this.netRxValue.setValue(this.netRx.at("text"));
+		this.netTxValue.setValue(this.netTx.at("text"));
+		return this.netBar.setFraction(this.netTotal.fraction, dtMs) || moving;
+	}
+
+	private paintDiskIo(dtMs: number): boolean {
+		let moving = this.io.advance(dtMs);
+		moving = this.ioByMount.advance(dtMs) || moving;
+		this.ioValue.setValue(this.io.at("text"));
+		return this.ioBar.setFraction(this.io.fraction, dtMs) || moving;
+	}
+
+	private paintVolumes(dtMs: number): boolean {
+		let moving = false;
+		for (const entry of this.diskEntries.values()) {
+			moving = entry.metric.advance(dtMs) || moving;
+			entry.value.setValue(Math.max(0, entry.total - entry.metric.at("text")));
+			moving = entry.bar.setFraction(entry.metric.fraction, dtMs) || moving;
+		}
+		return moving;
+	}
+
+	/** Repaints tooltip and menu on the panel's frame, holding the clock active. */
+	private refreshLiveViews(): boolean {
+		if (!this.tooltip.visible && !this.button.menu.isOpen) return false;
+		this.tooltip.refresh();
+		if (this.button.menu.isOpen) this.menu.refresh(this.buildViews());
+		return true;
 	}
 
 	/** Applies whichever fields the snapshot actually carries, leaving nulls alone. */
@@ -223,18 +308,8 @@ class RealVitalsIndicator {
 
 	/** Per-key collections arrive as signals afterwards; these seed the first render. */
 	private applyInitialCollections(state: VitalsSnapshot): void {
-		if (state.netInterfaces) {
-			for (const [iface, stats] of Object.entries(state.netInterfaces)) {
-				this.netStats.set(iface, stats);
-			}
-			this.updateNet();
-		}
-		if (state.diskThroughput) {
-			for (const [mount, bps] of Object.entries(state.diskThroughput)) {
-				this.diskIo.set(mount, bps);
-			}
-			this.updateDiskIo();
-		}
+		if (state.netInterfaces) this.updateNet(state.netInterfaces);
+		if (state.diskThroughput) this.updateDiskIo(state.diskThroughput);
 		if (!state.diskCapacity) return;
 		for (const mount of sortMounts(Object.keys(state.diskCapacity))) {
 			const stats = state.diskCapacity[mount];
@@ -251,24 +326,23 @@ class RealVitalsIndicator {
 		this.gobjectSignalIds.push(proxy.connect("g-properties-changed", (p) => this.applySnapshot(snapshot(p), false)));
 
 		this.dbusSignalIds.push(
-			proxy.connectSignal("NetChanged", (_p, _sender, args: any[]) => {
-				const [iface, rxBps, txBps] = args as [string, number, number];
-				this.netStats.set(iface, [rxBps, txBps]);
-				this.updateNet();
+			proxy.connectSignal("NetSampled", (_p, _sender, args: any[]) => {
+				const [interfaces] = args as [Record<string, NetStats>];
+				this.updateNet(interfaces);
 			}),
 		);
 		this.dbusSignalIds.push(
 			proxy.connectSignal("NetInterfaceRemoved", (_p, _sender, args: any[]) => {
 				const [iface] = args as [string];
 				this.netStats.delete(iface);
-				this.updateNet();
+				this.netRxByIface.drop(iface);
+				this.netTxByIface.drop(iface);
 			}),
 		);
 		this.dbusSignalIds.push(
-			proxy.connectSignal("DiskThroughputUpdated", (_p, _sender, args: any[]) => {
-				const [mount, ioBps] = args as [string, number];
-				this.diskIo.set(mount, ioBps);
-				this.updateDiskIo();
+			proxy.connectSignal("DiskThroughputSampled", (_p, _sender, args: any[]) => {
+				const [mounts] = args as [Record<string, number>];
+				this.updateDiskIo(mounts);
 			}),
 		);
 		this.dbusSignalIds.push(
@@ -282,74 +356,103 @@ class RealVitalsIndicator {
 				const [mount] = args as [string];
 				this.diskIo.delete(mount);
 				this.diskCapacity.delete(mount);
+				this.ioByMount.drop(mount);
 				this.store.drop(diskId(mount));
-				this.updateDiskIo();
 				this.removeDiskEntry(mount);
 			}),
 		);
 	}
 
+	/** Records a fresh target and asks the clock for frames; it does not paint. */
+	private sampled(): void {
+		this.online = true;
+		this.clock.wake();
+	}
+
 	private updateCpu(percent: number): void {
-		this.cpuRaw = percent;
-		this.cpuSmoother.push(percent);
-		this.cpuValue.set(formatPercent(this.cpuSmoother.display));
-		this.cpuBar.setFraction(percent / 100);
+		this.cpu.sample(percent);
 		this.store.push("cpu", this.windowFor("cpu", FAST_WINDOW_SECS), percent);
-		this.refreshLiveViews();
+		this.sampled();
 	}
 
 	private updateMemory(used: number, total: number): void {
 		if (total <= 0) return;
-		this.memUsed = used;
 		this.memTotal = total;
-		this.memSmoother.push(used);
-		this.memValue.set(formatBytes(total - this.memSmoother.display));
-		this.memBar.setFraction(used / total);
+		this.memScale.setMax(total);
+		this.mem.sample(used);
 		this.store.push("memory", this.windowFor("memory", FAST_WINDOW_SECS), used);
-		this.refreshLiveViews();
+		this.sampled();
 	}
 
-	private updateNet(): void {
+	private updateNet(interfaces: Record<string, NetStats>): void {
+		this.netStats.clear();
+		for (const [iface, stats] of Object.entries(interfaces)) {
+			this.netStats.set(iface, stats);
+		}
+
+		const live = [...this.netStats.keys()];
+		this.netRxByIface.retain(live);
+		this.netTxByIface.retain(live);
+		for (const [iface, [ifaceRx, ifaceTx]] of this.netStats) {
+			this.netRxByIface.sample(iface, ifaceRx);
+			this.netTxByIface.sample(iface, ifaceTx);
+		}
+
 		const [rx, tx] = this.netTotals();
-		this.netRxSmoother.push(rx);
-		this.netTxSmoother.push(tx);
-		this.netRxValue.set(formatBytes(this.netRxSmoother.display));
-		this.netTxValue.set(formatBytes(this.netTxSmoother.display));
-		this.netBar.setFraction(this.netScale.fractionOf(rx + tx));
+		this.netRx.sample(rx);
+		this.netTx.sample(tx);
+		this.netTotal.sample(rx + tx);
+
 		const window = this.windowFor("net_rx", FAST_WINDOW_SECS);
 		this.store.push("net.rx", window, rx);
 		this.store.push("net.tx", window, tx);
-		this.refreshLiveViews();
+		this.sampled();
 	}
 
-	private updateDiskIo(): void {
+	private updateDiskIo(mounts: Record<string, number>): void {
+		this.diskIo.clear();
+		for (const [mount, bps] of Object.entries(mounts)) {
+			this.diskIo.set(mount, bps);
+		}
+
+		this.ioByMount.retain(this.diskIo.keys());
+		for (const [mount, bps] of this.diskIo) {
+			this.ioByMount.sample(mount, bps);
+		}
+
 		const total = this.diskIoTotal();
-		this.ioSmoother.push(total);
-		this.ioValue.set(formatBytes(this.ioSmoother.display));
-		this.ioBar.setFraction(this.ioScale.fractionOf(total));
+		this.io.sample(total);
 		this.store.push("io", this.windowFor("disk_throughput", FAST_WINDOW_SECS), total);
-		this.refreshLiveViews();
+		this.sampled();
 	}
 
 	private updateDiskCapacity(mount: string, [free, total]: DiskCapacityStats): void {
 		this.diskCapacity.set(mount, [free, total]);
 		this.store.push(diskId(mount), this.windowFor("disk_capacity", CAPACITY_WINDOW_SECS), free);
 
-		let entry = this.diskEntries.get(mount);
-		if (!entry) {
-			const group = new PanelGroup(diskId(mount), "disk-symbolic");
-			const tag = group.addTag(this.diskName(mount));
-			const value = group.addValue();
-			const bar = group.addBar();
-			group.attachTooltip(this.tooltip, () => this.viewFor(group.sectionId));
-			this.panelBox.add_child(group.actor);
-			entry = { group, tag, value, bar };
-			this.diskEntries.set(mount, entry);
-		}
+		const entry = this.diskEntries.get(mount) ?? this.addDiskEntry(mount);
+		entry.total = total;
+		entry.scale.setMax(total);
+		entry.metric.sample(Math.max(0, total - free));
+		this.sampled();
+	}
 
-		entry.value.set(formatBytes(free));
-		entry.bar.setFraction((total - free) / total);
-		this.refreshLiveViews();
+	private addDiskEntry(mount: string): DiskPanelEntry {
+		const group = new PanelGroup(diskId(mount), "disk-symbolic");
+		const scale = new FixedScale(0);
+		const entry: DiskPanelEntry = {
+			group,
+			tag: group.addTag(this.diskName(mount)),
+			value: group.addValue(),
+			bar: group.addBar(),
+			metric: new Metric(CAPACITY_PROFILE, scale),
+			scale,
+			total: 0,
+		};
+		group.attachTooltip(this.tooltip, () => this.viewFor(group.sectionId));
+		this.panelBox.add_child(group.actor);
+		this.diskEntries.set(mount, entry);
+		return entry;
 	}
 
 	private applyDiskLabels(labels: Record<string, string>): void {
@@ -397,17 +500,6 @@ class RealVitalsIndicator {
 		return total;
 	}
 
-	private refreshLiveViews(): void {
-		if (!this.tooltip.visible && !this.button.menu.isOpen) return;
-
-		const now = GLib.get_monotonic_time();
-		if (now - this.lastViewRefresh < VIEW_REFRESH_US) return;
-		this.lastViewRefresh = now;
-
-		this.tooltip.refresh();
-		if (this.button.menu.isOpen) this.menu.refresh(this.buildViews());
-	}
-
 	private sectionUnderPointer(): string | null {
 		const [pointerX] = global.get_pointer();
 		const groups = [...this.fixedGroups(), ...[...this.diskEntries.values()].map((entry) => entry.group)];
@@ -443,16 +535,18 @@ class RealVitalsIndicator {
 	}
 
 	private cpuView(): SectionView {
+		const sustained = this.cpu.at("detail");
+		const current = this.cpu.at("bar");
 		return {
 			id: "cpu",
 			title: "CPU",
 			icon: "cpu-symbolic",
-			summary: [{ value: formatPercent(this.cpuSmoother.display), width: W_PERCENT }],
-			fraction: this.cpuRaw / 100,
+			summary: [echo(this.cpuValue, W_PERCENT)],
+			fraction: current / 100,
 			rows: [
-				{ label: "Sustained", readings: [{ value: `${this.cpuSmoother.display.toFixed(1)}%`, width: W_PERCENT }] },
-				{ label: "Right now", readings: [{ value: `${this.cpuRaw.toFixed(1)}%`, width: W_PERCENT }] },
-				{ label: "Idle", readings: [{ value: `${Math.max(0, 100 - this.cpuRaw).toFixed(1)}%`, width: W_PERCENT }] },
+				{ label: "Sustained", readings: [percent(sustained)] },
+				{ label: "Right now", readings: [percent(current)] },
+				{ label: "Idle", readings: [percent(Math.max(0, 100 - current))] },
 			],
 			series: [{ id: "cpu", label: "Busy", tone: "neutral", seed: { category: "cpu", key: "total" } }],
 			windowSecs: this.windowFor("cpu", FAST_WINDOW_SECS),
@@ -461,16 +555,17 @@ class RealVitalsIndicator {
 	}
 
 	private memoryView(): SectionView {
-		const free = Math.max(0, this.memTotal - this.memUsed);
+		const used = this.mem.at("detail");
+		const free = Math.max(0, this.memTotal - used);
 		return {
 			id: "memory",
 			title: "Memory",
 			icon: "memory-symbolic",
-			summary: [bytes(free), note("free")],
-			fraction: this.memTotal > 0 ? this.memUsed / this.memTotal : null,
+			summary: [echo(this.memValue, W_BYTES), note("free")],
+			fraction: this.memTotal > 0 ? used / this.memTotal : null,
 			rows: [
-				{ label: "Free", readings: [bytes(free), note(percentOf(free, this.memTotal))] },
-				{ label: "Used", readings: [bytes(this.memUsed), note(percentOf(this.memUsed, this.memTotal))] },
+				{ label: "Free", readings: [bytes(free), share(free, this.memTotal)] },
+				{ label: "Used", readings: [bytes(used), share(used, this.memTotal)] },
 				{ label: "Total", readings: [bytes(this.memTotal), note("")] },
 			],
 			series: [{ id: "memory", label: "Used", tone: "neutral", seed: { category: "memory", key: "used" } }],
@@ -480,21 +575,26 @@ class RealVitalsIndicator {
 	}
 
 	private networkView(): SectionView {
-		const [rx, tx] = this.netTotals();
 		const rows: StatRow[] = [];
-		for (const [iface, [ifaceRx, ifaceTx]] of this.netStats) {
+		for (const iface of this.netStats.keys()) {
 			rows.push({
 				label: this.netName(iface),
-				readings: [rate(ifaceRx, "↓", "down"), rate(ifaceTx, "↑", "up")],
+				readings: [
+					rate(this.netRxByIface.at(iface, "detail"), "↓", "down"),
+					rate(this.netTxByIface.at(iface, "detail"), "↑", "up"),
+				],
 			});
 		}
-		rows.push({ label: "Total", readings: [rate(rx, "↓", "down"), rate(tx, "↑", "up")] });
+		rows.push({
+			label: "Total",
+			readings: [rate(this.netRx.at("detail"), "↓", "down"), rate(this.netTx.at("detail"), "↑", "up")],
+		});
 
 		return {
 			id: "network",
 			title: "Network",
 			icon: "network-symbolic",
-			summary: [rate(rx, "↓", "down"), rate(tx, "↑", "up")],
+			summary: [echo(this.netRxValue, W_RATE, "↓", "down"), echo(this.netTxValue, W_RATE, "↑", "up")],
 			fraction: null,
 			rows,
 			series: [
@@ -508,16 +608,16 @@ class RealVitalsIndicator {
 
 	private diskIoView(): SectionView {
 		const rows: StatRow[] = [];
-		for (const [mount, bps] of this.diskIo) {
-			rows.push({ label: this.diskName(mount), readings: [rate(bps)] });
+		for (const mount of this.diskIo.keys()) {
+			rows.push({ label: this.diskName(mount), readings: [rate(this.ioByMount.at(mount, "detail"))] });
 		}
-		rows.push({ label: "Total", readings: [rate(this.diskIoTotal())] });
+		rows.push({ label: "Total", readings: [rate(this.io.at("detail"))] });
 
 		return {
 			id: "disk-io",
 			title: "Disk I/O",
 			icon: "disk-io-symbolic",
-			summary: [rate(this.diskIoTotal())],
+			summary: [echo(this.ioValue, W_BYTES)],
 			fraction: null,
 			rows,
 			series: [{ id: "io", label: "Throughput", tone: "neutral" }],
@@ -527,20 +627,22 @@ class RealVitalsIndicator {
 	}
 
 	private diskView(mount: string): SectionView {
-		const [free, total] = this.diskCapacity.get(mount) ?? [0, 0];
-		const used = Math.max(0, total - free);
+		const entry = this.diskEntries.get(mount);
+		const total = entry?.total ?? 0;
+		const used = Math.min(total, entry?.metric.at("detail") ?? 0);
+		const free = Math.max(0, total - used);
 		return {
 			id: diskId(mount),
 			title: this.diskName(mount),
 			icon: "disk-symbolic",
-			summary: [bytes(free), note("free")],
+			summary: entry ? [echo(entry.value, W_BYTES), note("free")] : [],
 			fraction: total > 0 ? used / total : null,
 			rows: [
-				{ label: "Free", readings: [bytes(free), note(percentOf(free, total))] },
-				{ label: "Used", readings: [bytes(used), note(percentOf(used, total))] },
+				{ label: "Free", readings: [bytes(free), share(free, total)] },
+				{ label: "Used", readings: [bytes(used), share(used, total)] },
 				{ label: "Total", readings: [bytes(total), note("")] },
-				{ label: "I/O", readings: [rate(this.diskIo.get(mount) ?? 0)] },
-				{ label: "Mounted at", readings: [{ value: mount, width: W_NATURAL }] },
+				{ label: "I/O", readings: [rate(this.ioByMount.at(mount, "detail"))] },
+				{ label: "Mounted at", readings: [{ readout: asText(mount), width: W_NATURAL }] },
 			],
 			series: [{ id: diskId(mount), label: "Free", tone: "neutral", seed: { category: "disk_capacity", key: mount } }],
 			windowSecs: this.windowFor("disk_capacity", CAPACITY_WINDOW_SECS),
@@ -549,6 +651,7 @@ class RealVitalsIndicator {
 	}
 
 	destroy(): void {
+		this.clock.destroy();
 		if (this.proxy) {
 			for (const id of this.dbusSignalIds) {
 				this.proxy.disconnectSignal(id);

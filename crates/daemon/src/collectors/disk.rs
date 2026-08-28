@@ -248,15 +248,13 @@ async fn emit_capacity_changed(ctx: &CollectorContext, mount: &str, free: u64, t
     .await;
 }
 
-async fn emit_throughput_changed(ctx: &CollectorContext, mount: &str, io_bps: u64) {
+async fn emit_throughput_sampled(ctx: &CollectorContext, sample: HashMap<String, u64>) {
     with_vitals(ctx, async |iface_ref| {
         {
             let mut iface = iface_ref.get_mut().await;
-            iface.disk_throughput.insert(mount.to_string(), io_bps);
+            iface.disk_throughput.clone_from(&sample);
         }
-        let _ = iface_ref
-            .disk_throughput_updated(mount.to_string(), io_bps)
-            .await;
+        let _ = iface_ref.disk_throughput_sampled(sample).await;
     })
     .await;
 }
@@ -321,7 +319,6 @@ pub async fn run_throughput(mut ctx: CollectorContext) {
     let mut cfg = ctx.config_rx.borrow().disk.clone();
     let mut interval = make_interval(cfg.throughput_interval_ms);
     let mut last_sectors: HashMap<String, u64> = HashMap::new();
-    let mut last_emitted: HashMap<String, u64> = HashMap::new();
     let mut last_tick = tokio::time::Instant::now();
 
     loop {
@@ -340,6 +337,8 @@ pub async fn run_throughput(mut ctx: CollectorContext) {
                     Err(e) => { warn!("disk throughput: {e}"); continue; }
                 };
 
+                let cap = buffer_capacity(cfg.throughput_retention_secs, cfg.throughput_interval_ms);
+                let mut sample: HashMap<String, u64> = HashMap::new();
                 for m in &mounts {
                     let Some(device_name) = resolve_disk_device(&m.device) else { continue };
                     let Some(&sectors) = stats.get(&device_name) else { continue };
@@ -349,16 +348,10 @@ pub async fn run_throughput(mut ctx: CollectorContext) {
                     let delta = sectors.saturating_sub(prev_sectors);
                     let io_bps = ((delta * SECTOR_SIZE) as f64 / elapsed) as u64;
 
-                    let cap = buffer_capacity(cfg.throughput_retention_secs, cfg.throughput_interval_ms);
                     ctx.history.lock().await.push("disk_throughput", &m.mount_point, io_bps as f64, cap);
-
-                    let last = last_emitted.get(&m.mount_point).copied();
-                    let threshold = cfg.throughput_change_threshold_bps as f64;
-                    if crossed_threshold(last.map(|l| l as f64), io_bps as f64, threshold) {
-                        emit_throughput_changed(&ctx, &m.mount_point, io_bps).await;
-                        last_emitted.insert(m.mount_point.clone(), io_bps);
-                    }
+                    sample.insert(m.mount_point.clone(), io_bps);
                 }
+                emit_throughput_sampled(&ctx, sample).await;
             }
             Ok(()) = ctx.config_rx.changed() => {
                 cfg = ctx.config_rx.borrow().disk.clone();

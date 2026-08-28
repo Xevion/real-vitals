@@ -65,7 +65,6 @@ pub struct NetworkConfig {
     pub interfaces: Vec<String>,
     pub interval_ms: u64,
     pub history_retention_secs: u64,
-    pub change_threshold_bps: u64,
     /// Drop links whose operstate is "down" — an adapter that is off, not merely disconnected.
     pub hide_inactive: bool,
     /// Interface name to display name, overriding the daemon's classification.
@@ -79,7 +78,6 @@ impl Default for NetworkConfig {
             interfaces: Vec::new(),
             interval_ms: 200,
             history_retention_secs: 60,
-            change_threshold_bps: 1024,
             hide_inactive: true,
             labels: HashMap::new(),
         }
@@ -123,7 +121,6 @@ pub struct DiskConfig {
     pub capacity_change_threshold_bytes: u64,
     pub throughput_interval_ms: u64,
     pub throughput_retention_secs: u64,
-    pub throughput_change_threshold_bps: u64,
     pub display: DiskDisplay,
     /// Mount point to display name, overriding the volume label the daemon resolves.
     pub labels: HashMap<String, String>,
@@ -139,7 +136,6 @@ impl Default for DiskConfig {
             capacity_change_threshold_bytes: 1024 * 1024,
             throughput_interval_ms: 200,
             throughput_retention_secs: 60,
-            throughput_change_threshold_bps: 65536,
             display: DiskDisplay::default(),
             labels: HashMap::new(),
         }

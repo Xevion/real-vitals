@@ -10,7 +10,7 @@ use tracing::warn;
 use crate::config::{NetworkConfig, NetworkMode};
 use crate::dbus::VitalsSignals;
 
-use super::{CollectorContext, buffer_capacity, crossed_threshold, make_interval, with_vitals};
+use super::{CollectorContext, buffer_capacity, make_interval, with_vitals};
 
 const VIRTUAL_PREFIXES: &[&str] = &["lo", "docker", "veth", "br-", "virbr", "tun", "tap"];
 const SYS_CLASS_NET: &str = "/sys/class/net";
@@ -161,17 +161,13 @@ async fn forget_interface(ctx: &CollectorContext, name: &str) {
     .await;
 }
 
-async fn emit_net_changed(ctx: &CollectorContext, name: &str, rx_bps: u64, tx_bps: u64) {
+async fn emit_net_sampled(ctx: &CollectorContext, sample: HashMap<String, (u64, u64)>) {
     with_vitals(ctx, async |iface_ref| {
         {
             let mut iface = iface_ref.get_mut().await;
-            iface
-                .net_interfaces
-                .insert(name.to_string(), (rx_bps, tx_bps));
+            iface.net_interfaces.clone_from(&sample);
         }
-        let _ = iface_ref
-            .net_changed(name.to_string(), rx_bps, tx_bps)
-            .await;
+        let _ = iface_ref.net_sampled(sample).await;
     })
     .await;
 }
@@ -182,11 +178,9 @@ async fn evict(
     ctx: &CollectorContext,
     name: &str,
     last_bytes: &mut HashMap<String, (u64, u64)>,
-    last_emitted: &mut HashMap<String, (u64, u64)>,
     labels: &mut HashMap<String, String>,
 ) {
     last_bytes.remove(name);
-    last_emitted.remove(name);
     labels.remove(name);
     let mut history = ctx.history.lock().await;
     history.remove("net_rx", name);
@@ -218,7 +212,6 @@ pub async fn run(mut ctx: CollectorContext) {
 
     let mut known: HashSet<String> = HashSet::new();
     let mut last_bytes: HashMap<String, (u64, u64)> = HashMap::new();
-    let mut last_emitted: HashMap<String, (u64, u64)> = HashMap::new();
     let mut labels: HashMap<String, String> = HashMap::new();
     let mut last_tick = tokio::time::Instant::now();
 
@@ -250,10 +243,12 @@ pub async fn run(mut ctx: CollectorContext) {
                         let gone: Vec<String> = known.difference(&visible).cloned().collect();
                         for name in gone {
                             known.remove(&name);
-                            evict(&ctx, &name, &mut last_bytes, &mut last_emitted, &mut labels).await;
+                            evict(&ctx, &name, &mut last_bytes, &mut labels).await;
                             forget_interface(&ctx, &name).await;
                         }
 
+                        let cap = buffer_capacity(cfg.history_retention_secs, cfg.interval_ms);
+                        let mut sample: HashMap<String, (u64, u64)> = HashMap::new();
                         for (name, rx, tx) in stats {
                             if !visible.contains(&name) {
                                 continue;
@@ -270,22 +265,14 @@ pub async fn run(mut ctx: CollectorContext) {
                                 None => (0, 0),
                             };
 
-                            let cap = buffer_capacity(cfg.history_retention_secs, cfg.interval_ms);
                             {
                                 let mut history = ctx.history.lock().await;
                                 history.push("net_rx", &name, rx_bps as f64, cap);
                                 history.push("net_tx", &name, tx_bps as f64, cap);
                             }
-
-                            let last = last_emitted.get(&name).copied();
-                            let threshold = cfg.change_threshold_bps as f64;
-                            let changed = crossed_threshold(last.map(|(lr, _)| lr as f64), rx_bps as f64, threshold)
-                                || crossed_threshold(last.map(|(_, lt)| lt as f64), tx_bps as f64, threshold);
-                            if changed {
-                                emit_net_changed(&ctx, &name, rx_bps, tx_bps).await;
-                                last_emitted.insert(name, (rx_bps, tx_bps));
-                            }
+                            sample.insert(name, (rx_bps, tx_bps));
                         }
+                        emit_net_sampled(&ctx, sample).await;
                     }
                     Err(e) => warn!("network stats poll failed: {e}"),
                 }
@@ -303,7 +290,7 @@ pub async fn run(mut ctx: CollectorContext) {
                         RouteNetlinkMessage::DelLink(link) => {
                             if let Some(name) = link_name(&link)
                                 && known.remove(&name) {
-                                    evict(&ctx, &name, &mut last_bytes, &mut last_emitted, &mut labels).await;
+                                    evict(&ctx, &name, &mut last_bytes, &mut labels).await;
                                     emit_iface_removed(&ctx, &name).await;
                                 }
                         }

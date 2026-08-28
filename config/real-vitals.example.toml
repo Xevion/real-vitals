@@ -11,12 +11,15 @@ interval_ms = 100
 history_retention_secs = 60
 change_threshold_bytes = 1_048_576 # 1 MiB
 
+# Rates are published every tick rather than on a change threshold: the panel
+# smooths them over wall-clock time, and a threshold would make the arrival
+# interval depend on the traffic. interval_ms is therefore both the sample rate
+# and the signal rate.
 [network]
 mode = "auto"           # "auto" excludes docker0/veth*/br-*/virbr*/tun*/tap*; "allowlist" uses `interfaces` below
 interfaces = []          # only used when mode = "allowlist"
 interval_ms = 200
 history_retention_secs = 60
-change_threshold_bps = 1024 # 1 KiB/s
 hide_inactive = true     # hides operstate "down" links (disabled, not merely unplugged)
 
 # Override the name shown for an interface; without one the daemon classifies it
@@ -30,9 +33,8 @@ mounts = []               # only used when mode = "explicit", e.g. ["/", "/mnt/s
 capacity_interval_secs = 5
 capacity_retention_secs = 1800          # 30 minutes
 capacity_change_threshold_bytes = 1_048_576 # 1 MiB
-throughput_interval_ms = 200
+throughput_interval_ms = 200            # also the signal rate, as with network
 throughput_retention_secs = 60
-throughput_change_threshold_bps = 65536 # 64 KiB/s
 display = "free_gib"     # "free_gib" | "used_gib" | "percent" — how the extension renders capacity
 
 # Override the name shown for a mount; without one the daemon uses the volume

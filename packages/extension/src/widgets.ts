@@ -1,4 +1,5 @@
 import { type Reading, type SectionView, type StatRow, type Tone, W_NATURAL } from "./model.ts";
+import { DWELL_MS, SLACK, StickyText } from "./quantize.ts";
 import type { Rgb } from "./sparkline.ts";
 
 const { St, Clutter, GLib, Gio } = imports.gi;
@@ -53,10 +54,27 @@ export function isDarkSurface(actor: any): boolean {
 	}
 }
 
+/** One reading's label, plus the sticky state a live value renders through. */
+interface Cell {
+	label: any;
+	sticky: StickyText | null;
+	current: string;
+}
+
+/** Geometry and quantizer per cell, so sticky state never outlives its formatting. */
+function shapeOf(readings: Reading[]): string {
+	return readings
+		.map((reading) => {
+			const kind = reading.readout.kind === "value" ? reading.readout.quantizer.id : "text";
+			return `${reading.glyph ?? ""}:${reading.tone ?? ""}:${reading.width}:${kind}`;
+		})
+		.join("|");
+}
+
 /** A row of readings, each pinned to its own fixed-width right-aligned column. */
 export class ReadingRow {
 	readonly actor: any;
-	private cells: any[] = [];
+	private cells: Cell[] = [];
 	private shape = "";
 
 	constructor(styleClass = "real-vitals-readings") {
@@ -64,13 +82,14 @@ export class ReadingRow {
 	}
 
 	update(readings: Reading[]): void {
-		const shape = readings.map((reading) => `${reading.glyph ?? ""}:${reading.tone ?? ""}:${reading.width}`).join("|");
+		const shape = shapeOf(readings);
 		if (shape !== this.shape) {
 			this.rebuild(readings, shape);
 			return;
 		}
 		readings.forEach((reading, i) => {
-			this.cells[i]?.set_text(reading.value);
+			const cell = this.cells[i];
+			if (cell) write(cell, reading);
 		});
 	}
 
@@ -87,17 +106,29 @@ export class ReadingRow {
 					}),
 				);
 			}
-			const cell = new St.Label({
-				text: reading.value,
+			const label = new St.Label({
 				style_class: "real-vitals-reading",
 				y_align: Clutter.ActorAlign.CENTER,
 				x_align: Clutter.ActorAlign.END,
 			});
-			if (reading.width !== W_NATURAL) cell.set_style(`min-width: ${reading.width}px;`);
-			this.actor.add_child(cell);
+			if (reading.width !== W_NATURAL) label.set_style(`min-width: ${reading.width}px;`);
+			this.actor.add_child(label);
+
+			const sticky =
+				reading.readout.kind === "value" ? new StickyText(reading.readout.quantizer, SLACK, DWELL_MS) : null;
+			const cell: Cell = { label, sticky, current: "" };
+			write(cell, reading);
 			return cell;
 		});
 	}
+}
+
+function write(cell: Cell, reading: Reading): void {
+	const next =
+		reading.readout.kind === "text" ? reading.readout.text : (cell.sticky?.text(reading.readout.value) ?? "");
+	if (next === cell.current) return;
+	cell.current = next;
+	cell.label.set_text(next);
 }
 
 /**
@@ -161,7 +192,8 @@ export class Tooltip {
 	private timeoutId = 0;
 	private shown = false;
 
-	constructor() {
+	/** `onShown` lets the owner bring a resting display clock back up to speed. */
+	constructor(private readonly onShown: () => void = () => {}) {
 		this.box = new St.BoxLayout({
 			vertical: true,
 			style_class: "real-vitals-tooltip real-vitals-dark",
@@ -231,6 +263,7 @@ export class Tooltip {
 		this.box.show();
 		this.shown = true;
 		this.reposition();
+		this.onShown();
 	}
 
 	private render(view: SectionView): void {

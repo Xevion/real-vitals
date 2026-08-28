@@ -1,5 +1,6 @@
 import { LevelBar } from "./levelbar.ts";
 import type { SectionView } from "./model.ts";
+import { DWELL_MS, PANEL_BYTES, PANEL_PERCENT, type Quantizer, SLACK, StickyText } from "./quantize.ts";
 import { makeIcon, type Tooltip } from "./widgets.ts";
 
 const { St, Clutter } = imports.gi;
@@ -9,7 +10,7 @@ const BAR_WIDTH = 5;
 const BAR_HEIGHT = 15;
 
 /** St.Label that skips the relayout when the rendered text is unchanged. */
-export class ValueLabel {
+export class TextLabel {
 	readonly actor: any;
 	private current: string;
 
@@ -18,10 +19,47 @@ export class ValueLabel {
 		this.current = text;
 	}
 
+	/** What is on screen right now, so another surface can repeat it verbatim. */
+	get text(): string {
+		return this.current;
+	}
+
 	set(text: string): void {
 		if (text === this.current) return;
 		this.current = text;
 		this.actor.set_text(text);
+	}
+}
+
+/**
+ * A live numeric reading: the quantizer decides what it looks like, the sticky
+ * wrapper decides when it may change.
+ */
+export class ValueLabel {
+	private readonly label: TextLabel;
+	private readonly sticky: StickyText;
+
+	constructor(styleClass: string, quantizer: Quantizer) {
+		this.label = new TextLabel(styleClass);
+		this.sticky = new StickyText(quantizer, SLACK, DWELL_MS);
+	}
+
+	get actor(): any {
+		return this.label.actor;
+	}
+
+	/** The rendered reading, for a summary that has to agree with the panel exactly. */
+	get text(): string {
+		return this.label.text;
+	}
+
+	/** Literal text, for placeholders such as the offline reading. */
+	set(text: string): void {
+		this.label.set(text);
+	}
+
+	setValue(value: number): void {
+		this.label.set(this.sticky.text(value));
 	}
 }
 
@@ -43,22 +81,25 @@ export class PanelGroup {
 		this.actor.add_child(makeIcon(iconName, ICON_SIZE));
 	}
 
-	addTag(text: string): ValueLabel {
-		return this.append(new ValueLabel("real-vitals-tag", text));
+	addTag(text: string): TextLabel {
+		const label = new TextLabel("real-vitals-tag", text);
+		this.actor.add_child(label.actor);
+		return label;
 	}
 
 	addPercent(): ValueLabel {
-		return this.append(new ValueLabel("real-vitals-percent"));
+		return this.append(new ValueLabel("real-vitals-percent", PANEL_PERCENT));
 	}
 
 	addValue(): ValueLabel {
-		return this.append(new ValueLabel("real-vitals-value"));
+		return this.append(new ValueLabel("real-vitals-value", PANEL_BYTES));
 	}
 
 	/** Direction-coloured arrow followed by its own fixed-width reading. */
 	addRate(direction: "down" | "up"): ValueLabel {
-		this.append(new ValueLabel(`real-vitals-arrow-${direction}`, direction === "down" ? "↓" : "↑"));
-		return this.append(new ValueLabel("real-vitals-value"));
+		const arrow = new TextLabel(`real-vitals-arrow-${direction}`, direction === "down" ? "↓" : "↑");
+		this.actor.add_child(arrow.actor);
+		return this.append(new ValueLabel("real-vitals-value", PANEL_BYTES));
 	}
 
 	addBar(): any {

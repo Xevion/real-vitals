@@ -16,10 +16,8 @@ const INTERFACE_XML = `
     <property name="DiskLabels" type="a{ss}" access="read"/>
     <property name="DiskDisplay" type="s" access="read"/>
     <property name="HistoryWindows" type="a{st}" access="read"/>
-    <signal name="NetChanged">
-      <arg type="s" name="iface"/>
-      <arg type="t" name="rxBps"/>
-      <arg type="t" name="txBps"/>
+    <signal name="NetSampled">
+      <arg type="a{s(tt)}" name="interfaces"/>
     </signal>
     <signal name="NetInterfaceAdded"><arg type="s" name="iface"/></signal>
     <signal name="NetInterfaceRemoved"><arg type="s" name="iface"/></signal>
@@ -28,9 +26,8 @@ const INTERFACE_XML = `
       <arg type="t" name="freeBytes"/>
       <arg type="t" name="totalBytes"/>
     </signal>
-    <signal name="DiskThroughputUpdated">
-      <arg type="s" name="mount"/>
-      <arg type="t" name="ioBps"/>
+    <signal name="DiskThroughputSampled">
+      <arg type="a{st}" name="mounts"/>
     </signal>
     <signal name="DiskMountAdded"><arg type="s" name="mount"/></signal>
     <signal name="DiskMountRemoved"><arg type="s" name="mount"/></signal>
@@ -50,12 +47,17 @@ export type DiskCapacityStats = [number, number];
 /** [unixTimestamp, value] */
 export type HistorySample = [number, number];
 
+/**
+ * Rate signals carry the whole map on a fixed cadence. Per-key deltas mix one
+ * fresh reading with stale ones and arrive at a rate set by the traffic rather
+ * than the clock; neither survives being smoothed.
+ */
 export type VitalsSignalName =
-	| "NetChanged"
+	| "NetSampled"
 	| "NetInterfaceAdded"
 	| "NetInterfaceRemoved"
 	| "DiskCapacityUpdated"
-	| "DiskThroughputUpdated"
+	| "DiskThroughputSampled"
 	| "DiskMountAdded"
 	| "DiskMountRemoved";
 

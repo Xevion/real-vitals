@@ -1,61 +1,100 @@
-export interface SmootherOptions {
-	/** Samples kept for the median stage. */
-	window: number;
-	/** EMA weight applied to each new median, in (0, 1]. */
-	alpha: number;
-	/** How far the smoothed value must drift from the shown value before the display moves. */
-	deadband: number;
+/**
+ * Where a value is rendered, each surface at its own speed.
+ *
+ * `detail` (tooltip and menu) runs slower than `text`, not faster: it shows an
+ * extra significant figure, and a finer digit moves more often.
+ */
+export type Surface = "text" | "detail" | "bar" | "plot";
+
+export const SURFACES: readonly Surface[] = ["text", "detail", "bar", "plot"];
+
+/**
+ * Exponential response as half-lives in milliseconds.
+ *
+ * Rise and fall differ because rates are bursty: a starting download should
+ * register at once, but the reading must not collapse between bursts.
+ */
+export interface Response {
+	/** Half-life while the value climbs toward the target. */
+	riseMs: number;
+	/** Half-life while it falls back. */
+	fallMs: number;
+}
+
+export type ResponseSet = Record<Surface, Response>;
+
+/** Fraction of the remaining distance closed over `dtMs` at this half-life. */
+function closure(halfLifeMs: number, dtMs: number): number {
+	if (halfLifeMs <= 0) return 1;
+	return 1 - 2 ** (-dtMs / halfLifeMs);
+}
+
+function median(samples: number[]): number {
+	const sorted = [...samples].sort((a, b) => a - b);
+	const mid = sorted.length >> 1;
+	if (sorted.length % 2 === 1) return sorted[mid] ?? 0;
+	return ((sorted[mid - 1] ?? 0) + (sorted[mid] ?? 0)) / 2;
 }
 
 /**
- * Three-stage filter producing a readable "what is it right now, really" number.
+ * One measured quantity, tracked at every surface's speed at once.
  *
- * A plain EMA still chases every spike, just late. The median stage discards
- * transient spikes outright rather than averaging them in, the EMA then keeps
- * the result continuous, and the deadband stops the rendered digits from
- * flickering when the smoothed value sits on a rounding boundary.
+ * `sample` and `advance` are deliberately separate: a fixed per-sample weight
+ * is only a time constant if samples arrive on a clock, so convergence runs
+ * against elapsed time instead. A median stage ahead of it drops lone spikes.
  */
-export class Smoother {
-	private readonly samples: number[] = [];
-	private readonly options: SmootherOptions;
-	private average = 0;
-	private shown = 0;
+export class Signal {
+	private readonly window: number[] = [];
+	private readonly levels: Record<Surface, number>;
+	private target = 0;
+	private latest = 0;
 	private primed = false;
 
-	constructor(options: SmootherOptions) {
-		this.options = options;
+	constructor(
+		private readonly responses: ResponseSet,
+		private readonly medianWindow: number,
+		/** Distance, in this signal's own units, below which a surface has arrived. */
+		private readonly epsilon: number,
+	) {
+		this.levels = { text: 0, detail: 0, bar: 0, plot: 0 };
 	}
 
-	push(value: number): void {
-		this.samples.push(value);
-		if (this.samples.length > this.options.window) this.samples.shift();
+	/** The last value as measured, unfiltered. */
+	get raw(): number {
+		return this.latest;
+	}
 
-		const median = this.median();
-		if (!this.primed) {
-			this.average = median;
-			this.shown = median;
-			this.primed = true;
-			return;
+	sample(value: number): void {
+		this.latest = value;
+		this.window.push(value);
+		if (this.window.length > this.medianWindow) this.window.shift();
+		this.target = median(this.window);
+
+		if (this.primed) return;
+		this.primed = true;
+		for (const surface of SURFACES) {
+			this.levels[surface] = this.target;
 		}
-
-		this.average += this.options.alpha * (median - this.average);
-		if (Math.abs(this.average - this.shown) >= this.options.deadband) this.shown = this.average;
 	}
 
-	/** Deadbanded value intended for text. */
-	get display(): number {
-		return this.shown;
+	/** Steps every surface toward the target. False once they have all arrived. */
+	advance(dtMs: number): boolean {
+		let moving = false;
+		for (const surface of SURFACES) {
+			const level = this.levels[surface];
+			const distance = this.target - level;
+			if (Math.abs(distance) <= this.epsilon) {
+				this.levels[surface] = this.target;
+				continue;
+			}
+			const response = this.responses[surface];
+			this.levels[surface] = level + distance * closure(distance > 0 ? response.riseMs : response.fallMs, dtMs);
+			moving = true;
+		}
+		return moving;
 	}
 
-	/** Continuous smoothed value, without the deadband, for graphics. */
-	get smoothed(): number {
-		return this.average;
-	}
-
-	private median(): number {
-		const sorted = [...this.samples].sort((a, b) => a - b);
-		const mid = sorted.length >> 1;
-		if (sorted.length % 2 === 1) return sorted[mid] ?? 0;
-		return ((sorted[mid - 1] ?? 0) + (sorted[mid] ?? 0)) / 2;
+	at(surface: Surface): number {
+		return this.levels[surface];
 	}
 }

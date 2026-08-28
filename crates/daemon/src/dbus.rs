@@ -93,7 +93,7 @@ impl Vitals {
         self.mem_total_bytes
     }
 
-    /// Initial-state snapshot only; per-interface deltas arrive via NetChanged.
+    /// Initial-state snapshot only; live values arrive via NetSampled.
     #[zbus(property)]
     fn net_interfaces(&self) -> HashMap<String, NetStats> {
         self.net_interfaces.clone()
@@ -111,7 +111,7 @@ impl Vitals {
         self.disk_capacity.clone()
     }
 
-    /// Initial-state snapshot only; per-mount deltas arrive via DiskThroughputChanged.
+    /// Initial-state snapshot only; live values arrive via DiskThroughputSampled.
     #[zbus(property)]
     fn disk_throughput(&self) -> HashMap<String, u64> {
         self.disk_throughput.clone()
@@ -136,12 +136,15 @@ impl Vitals {
         self.history_windows.clone()
     }
 
+    /// Every visible interface's current rate, emitted once per collector tick.
+    ///
+    /// A fixed cadence rather than a change threshold: a consumer that smooths
+    /// its readings needs a clock. Sending the whole map keeps a total from
+    /// mixing one fresh interface with three stale ones.
     #[zbus(signal)]
-    pub async fn net_changed(
+    pub async fn net_sampled(
         emitter: &SignalEmitter<'_>,
-        iface: String,
-        rx_bps: u64,
-        tx_bps: u64,
+        interfaces: HashMap<String, NetStats>,
     ) -> zbus::Result<()>;
 
     #[zbus(signal)]
@@ -164,11 +167,12 @@ impl Vitals {
         total_bytes: u64,
     ) -> zbus::Result<()>;
 
+    /// Every tracked mount's current throughput, emitted once per collector
+    /// tick on the same fixed-cadence terms as NetSampled.
     #[zbus(signal)]
-    pub async fn disk_throughput_updated(
+    pub async fn disk_throughput_sampled(
         emitter: &SignalEmitter<'_>,
-        mount: String,
-        io_bps: u64,
+        mounts: HashMap<String, u64>,
     ) -> zbus::Result<()>;
 
     #[zbus(signal)]

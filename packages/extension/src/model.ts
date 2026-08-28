@@ -1,3 +1,5 @@
+import type { Quantizer } from "./quantize.ts";
+
 export type Tone = "neutral" | "down" | "up";
 
 /** Column widths in px. Every numeric reading occupies a fixed column so that a
@@ -9,11 +11,28 @@ export const W_NOTE = 56;
 /** Non-numeric text that has no meaningful column; sized to its content. */
 export const W_NATURAL = 0;
 
+/**
+ * What a cell renders. A live number stays a number so the cell can hold its
+ * own sticky state; formatting when the view is built would discard it on
+ * every refresh.
+ */
+export type Readout =
+	| { readonly kind: "text"; readonly text: string }
+	| { readonly kind: "value"; readonly value: number; readonly quantizer: Quantizer };
+
+export function asText(text: string): Readout {
+	return { kind: "text", text };
+}
+
+export function asValue(value: number, quantizer: Quantizer): Readout {
+	return { kind: "value", value, quantizer };
+}
+
 export interface Reading {
 	/** Direction glyph rendered in its own coloured label. */
 	glyph?: string;
 	tone?: Tone;
-	value: string;
+	readout: Readout;
 	width: number;
 }
 
