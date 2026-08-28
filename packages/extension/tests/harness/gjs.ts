@@ -12,6 +12,12 @@ interface Source {
  * `advance`, so anything driven by a source is deterministic.
  */
 export class FakeClock {
+	/**
+	 * Notified, in milliseconds, whenever loop time moves. Wall-clock readers
+	 * (`Date.now`, and so every dwell) must move with it or the two disagree.
+	 */
+	onTime: ((deltaMs: number) => void) | null = null;
+
 	private us = 0;
 	private nextId = 1;
 	private readonly sources = new Map<number, Source>();
@@ -47,10 +53,10 @@ export class FakeClock {
 				.filter((source) => source.dueUs <= target)
 				.sort((a, b) => a.dueUs - b.dueUs)[0];
 			if (!due) {
-				this.us = target;
+				this.moveTo(target);
 				return;
 			}
-			this.us = Math.max(this.us, due.dueUs);
+			this.moveTo(Math.max(this.us, due.dueUs));
 			if (due.callback()) {
 				due.dueUs = this.us + due.intervalMs * 1000;
 			} else {
@@ -62,7 +68,13 @@ export class FakeClock {
 
 	/** Moves monotonic time on without dispatching, as a stalled main loop would. */
 	jump(ms: number): void {
-		this.us += ms * 1000;
+		this.moveTo(this.us + ms * 1000);
+	}
+
+	private moveTo(us: number): void {
+		const delta = us - this.us;
+		this.us = us;
+		if (delta > 0) this.onTime?.(delta / 1000);
 	}
 
 	reset(): void {
@@ -274,6 +286,37 @@ export class FakeDrawingArea extends FakeActor {
 	}
 }
 
+/** A popup menu: an actor that also collects items and knows whether it is open. */
+export class FakeMenu extends FakeActor {
+	readonly box = new FakeActor();
+	readonly actor = new FakeActor();
+	readonly items: FakeActor[] = [];
+	isOpen = false;
+
+	addMenuItem(item: FakeActor): void {
+		this.items.push(item);
+	}
+
+	/** The chip strip and the body, which are the first child of each item. */
+	get chipBox(): FakeActor | undefined {
+		return this.items[0]?.children[0];
+	}
+
+	get body(): FakeActor | undefined {
+		return this.items[1]?.children[0];
+	}
+
+	open(): void {
+		this.isOpen = true;
+		this.emit("open-state-changed", true);
+	}
+
+	close(): void {
+		this.isOpen = false;
+		this.emit("open-state-changed", false);
+	}
+}
+
 export class FakeTimeline {
 	repeatCount = 0;
 	running = false;
@@ -421,7 +464,11 @@ const gjs = {
 				},
 			},
 		},
-		panelMenu: { Button: class extends FakeActor {} },
+		panelMenu: {
+			Button: class extends FakeActor {
+				readonly menu = new FakeMenu();
+			},
+		},
 		popupMenu: { PopupBaseMenuItem: class extends FakeActor {} },
 	},
 };

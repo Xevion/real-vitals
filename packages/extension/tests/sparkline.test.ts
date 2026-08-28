@@ -194,6 +194,16 @@ describe("Sparkline axis labels", () => {
 		expect(context.calls("setDash")[0]?.args[0]).toEqual([2, 3]);
 	});
 
+	it("does not inflate its ceiling when the wall clock steps backwards", () => {
+		const plot = makePlot(200, 100);
+		plot.setSeries([flat(10 * MIB)], WINDOW_SECS, true, RATE_AXIS);
+		expect(plot.paintOnce().texts()).toEqual(["10 M/s"]);
+
+		vi.setSystemTime(START - 5_000);
+		plot.setSeries([flat(0)], WINDOW_SECS, true, RATE_AXIS);
+		expect(plot.paintOnce().texts()).toEqual(["10 M/s"]);
+	});
+
 	it("lets go of a stale ceiling while the popup is closed", () => {
 		const plot = makePlot(200, 100);
 		plot.vfunc_map();

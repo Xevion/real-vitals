@@ -322,7 +322,9 @@ export const Sparkline: any = GObject.registerClass(
 			cr.fill();
 
 			const now = Date.now();
-			const dtMs = this._paintedAt ? Math.min(MAX_FRAME_MS, now - this._paintedAt) : 0;
+			// Wall-clock time, so a correction can step backwards; a negative frame
+			// would invert every decay that runs off it.
+			const dtMs = this._paintedAt ? Math.max(0, Math.min(MAX_FRAME_MS, now - this._paintedAt)) : 0;
 			this._paintedAt = now;
 
 			const usableWidth = width - PADDING * 2;
