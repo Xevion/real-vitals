@@ -1,5 +1,5 @@
 import type { Quantizer } from "./quantize.ts";
-import type { PlotSide } from "./sparkline.ts";
+import type { PlotAxis, PlotSide } from "./sparkline.ts";
 
 export type Tone = "neutral" | "down" | "up";
 
@@ -65,4 +65,6 @@ export interface SectionView {
 	windowSecs: number;
 	/** Rates read honestly against zero; absolute quantities scale to their range. */
 	zeroBased: boolean;
+	/** Given when the graph's values carry a unit its axis can be labelled in. */
+	axis?: PlotAxis;
 }

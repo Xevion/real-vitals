@@ -166,6 +166,15 @@ export const DETAIL_PERCENT = new PercentQuantizer(0, 1);
 /** Whole-percent notes that sit beside a byte figure, e.g. "34%". */
 export const NOTE_PERCENT = new PercentQuantizer(0);
 
+/**
+ * Compact spelling for a snapped axis ceiling, e.g. "10 M/s". Its mantissa is
+ * always whole, so unlike a reading it never needs a decimal place.
+ */
+export function axisLabel(value: number, suffix = ""): string {
+	const [mantissa, unit] = splitBytes(value);
+	return `${Math.round(mantissa)} ${SHORT_UNITS[unit] ?? "B"}${suffix}`;
+}
+
 /** One-shot rendering, for surfaces with no state to hold. */
 export function format(quantizer: Quantizer, value: number): string {
 	return quantizer.band(value).text;

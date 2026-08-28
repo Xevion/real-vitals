@@ -24,9 +24,10 @@ import {
 	W_RATE,
 } from "./model.ts";
 import { PanelGroup, type TextLabel, type ValueLabel } from "./panel.ts";
-import { DETAIL_BYTES, DETAIL_PERCENT, DETAIL_RATE, NOTE_PERCENT } from "./quantize.ts";
+import { axisLabel, DETAIL_BYTES, DETAIL_PERCENT, DETAIL_RATE, NOTE_PERCENT } from "./quantize.ts";
 import { AdaptiveScale, FixedScale, NoScale } from "./scale.ts";
 import { SeriesStore } from "./series.ts";
+import type { PlotAxis } from "./sparkline.ts";
 import { Tooltip } from "./widgets.ts";
 
 const { St, GLib } = imports.gi;
@@ -37,6 +38,9 @@ const PanelMenu = imports.ui.panelMenu;
 const RATE_CEILING_FLOOR = 1024 * 1024;
 /** How long a burst keeps inflating the rate bars' ceiling after it has passed. */
 const RATE_CEILING_HALF_LIFE_MS = 20_000;
+
+/** Byte-rate graphs label their axis in compact units, over the same idle floor as the bars. */
+const RATE_AXIS: PlotAxis = { label: (value: number) => axisLabel(value, "/s"), floor: RATE_CEILING_FLOOR };
 
 /** Fallback plot windows, used only until the daemon reports its own retention. */
 const FAST_WINDOW_SECS = 60;
@@ -603,6 +607,7 @@ class RealVitalsIndicator {
 			],
 			windowSecs: this.windowFor("net_rx", FAST_WINDOW_SECS),
 			zeroBased: true,
+			axis: RATE_AXIS,
 		};
 	}
 
@@ -623,6 +628,7 @@ class RealVitalsIndicator {
 			series: [{ id: "io", label: "Throughput", tone: "neutral" }],
 			windowSecs: this.windowFor("disk_throughput", FAST_WINDOW_SECS),
 			zeroBased: true,
+			axis: RATE_AXIS,
 		};
 	}
 

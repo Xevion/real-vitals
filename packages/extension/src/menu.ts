@@ -77,7 +77,7 @@ export class VitalsMenu {
 		for (const graph of this.graphs) {
 			const view = views.find((candidate) => candidate.id === graph.view.id) ?? graph.view;
 			graph.view = view;
-			graph.sparkline.setSeries(this.plotsFor(view), view.windowSecs, view.zeroBased);
+			graph.sparkline.setSeries(this.plotsFor(view), view.windowSecs, view.zeroBased, view.axis ?? null);
 		}
 
 		if (this.selected === OVERVIEW_ID) {
@@ -122,7 +122,7 @@ export class VitalsMenu {
 		const sparkline = new Sparkline({ y_align: Clutter.ActorAlign.CENTER });
 		sparkline.setFixedSize(width, height);
 		sparkline.setTheme(this.dark);
-		sparkline.setSeries(this.plotsFor(view), view.windowSecs, view.zeroBased);
+		sparkline.setSeries(this.plotsFor(view), view.windowSecs, view.zeroBased, view.axis ?? null);
 		this.graphs.push({ sparkline, view });
 		return sparkline;
 	}
