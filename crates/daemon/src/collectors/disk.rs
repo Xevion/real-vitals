@@ -7,13 +7,19 @@ use crate::config::{DiskConfig, DiskMode};
 use crate::dbus::VitalsSignals;
 use crate::error::{CollectorError, Result};
 
-use super::{CollectorContext, buffer_capacity, crossed_threshold, make_interval, with_vitals};
+use super::{
+    CollectorContext, buffer_capacity, bytes_per_sec, crossed_threshold, make_interval, with_vitals,
+};
 
 const PROC_MOUNTS: &str = "/proc/mounts";
 const PROC_DISKSTATS: &str = "/proc/diskstats";
 const DEV_DISK_BY_LABEL: &str = "/dev/disk/by-label";
 const SECTOR_SIZE: u64 = 512;
 const ROOT_LABEL: &str = "System";
+
+/// Device families whose partitions are named `<device>p<n>`, because the
+/// device name already ends in a digit: nvme0n1p2, mmcblk0p1.
+const P_SUFFIX_PREFIXES: &[&str] = &["nvme", "mmcblk"];
 
 const VIRTUAL_FS_TYPES: &[&str] = &[
     "tmpfs",
@@ -53,7 +59,12 @@ fn read_mounts() -> Result<Vec<(String, String, String)>> {
         path: PROC_MOUNTS,
         source,
     })?;
-    Ok(content
+    Ok(parse_mounts(&content))
+}
+
+/// (device, mount point, filesystem type) per line, skipping anything shorter.
+fn parse_mounts(content: &str) -> Vec<(String, String, String)> {
+    content
         .lines()
         .filter_map(|line| {
             let mut parts = line.split_whitespace();
@@ -62,12 +73,15 @@ fn read_mounts() -> Result<Vec<(String, String, String)>> {
             let fs_type = parts.next()?.to_string();
             Some((device, mount_point, fs_type))
         })
-        .collect())
+        .collect()
 }
 
 fn discover_mounts(cfg: &DiskConfig) -> Result<Vec<MountEntry>> {
-    let all = read_mounts()?;
-    Ok(match cfg.mode {
+    Ok(select_mounts(read_mounts()?, cfg))
+}
+
+fn select_mounts(all: Vec<(String, String, String)>, cfg: &DiskConfig) -> Vec<MountEntry> {
+    match cfg.mode {
         DiskMode::Explicit => all
             .into_iter()
             .filter(|(_, mount_point, _)| cfg.mounts.contains(mount_point))
@@ -86,7 +100,7 @@ fn discover_mounts(cfg: &DiskConfig) -> Result<Vec<MountEntry>> {
                 device,
             })
             .collect(),
-    })
+    }
 }
 
 /// udev escapes bytes outside [A-Za-z0-9_-] in by-label link names as `\x<hex>`.
@@ -164,12 +178,18 @@ fn statvfs_bytes(mount_point: &str) -> Result<(u64, u64)> {
 /// /proc/diskstats keys entries by block device (e.g. "nvme0n1p2", "sda1", "dm-0"),
 /// not by mount point, so mounts have to be resolved to their backing device name.
 fn strip_partition_suffix(name: &str) -> String {
-    if let Some(base) = name.strip_prefix("nvme") {
+    // A device whose own name ends in a digit separates its partitions with a
+    // "p", so trimming trailing digits would eat part of the device instead.
+    if let Some(prefix) = P_SUFFIX_PREFIXES
+        .iter()
+        .find(|prefix| name.starts_with(**prefix))
+    {
+        let base = &name[prefix.len()..];
         if let Some(p_pos) = base.rfind('p') {
             let (whole, after) = base.split_at(p_pos);
             let digits = &after[1..];
             if !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()) {
-                return format!("nvme{whole}");
+                return format!("{prefix}{whole}");
             }
         }
         return name.to_string();
@@ -196,6 +216,11 @@ fn read_diskstats_sectors() -> Result<HashMap<String, u64>> {
             path: PROC_DISKSTATS,
             source,
         })?;
+    Ok(parse_diskstats_sectors(&content))
+}
+
+/// Block device to sectors read plus written, the two halves of its throughput.
+fn parse_diskstats_sectors(content: &str) -> HashMap<String, u64> {
     let mut out = HashMap::new();
     for line in content.lines() {
         let fields: Vec<&str> = line.split_whitespace().collect();
@@ -207,7 +232,7 @@ fn read_diskstats_sectors() -> Result<HashMap<String, u64>> {
         let sectors_written: u64 = fields[9].parse().unwrap_or(0);
         out.insert(name, sectors_read + sectors_written);
     }
-    Ok(out)
+    out
 }
 
 async fn emit_mount_added(ctx: &CollectorContext, mount: &str) {
@@ -345,8 +370,7 @@ pub async fn run_throughput(mut ctx: CollectorContext) {
                     let prev = last_sectors.insert(device_name, sectors);
                     let Some(prev_sectors) = prev else { continue };
 
-                    let delta = sectors.saturating_sub(prev_sectors);
-                    let io_bps = ((delta * SECTOR_SIZE) as f64 / elapsed) as u64;
+                    let io_bps = bytes_per_sec(prev_sectors * SECTOR_SIZE, sectors * SECTOR_SIZE, elapsed);
 
                     ctx.history.lock().await.push("disk_throughput", &m.mount_point, io_bps as f64, cap);
                     sample.insert(m.mount_point.clone(), io_bps);
@@ -412,5 +436,95 @@ mod tests {
     fn leaves_device_mapper_and_loop_unchanged() {
         check!(strip_partition_suffix("dm-0") == "dm-0");
         check!(strip_partition_suffix("loop3") == "loop3");
+    }
+
+    /// An SD card or eMMC device ends in a digit of its own, so its partitions
+    /// are `p`-separated the way NVMe's are.
+    #[test]
+    fn strips_mmc_partition_suffix() {
+        check!(strip_partition_suffix("mmcblk0p1") == "mmcblk0");
+        check!(strip_partition_suffix("mmcblk0") == "mmcblk0");
+        check!(strip_partition_suffix("mmcblk1p12") == "mmcblk1");
+    }
+
+    #[test]
+    fn leaves_a_whole_disk_alone() {
+        check!(strip_partition_suffix("sda") == "sda");
+        check!(strip_partition_suffix("nvme0n1p2") == "nvme0n1");
+    }
+
+    const MOUNTS: &str = concat!(
+        "/dev/nvme0n1p2 / ext4 rw,relatime 0 0\n",
+        "proc /proc proc rw,nosuid 0 0\n",
+        "tmpfs /run tmpfs rw,nosuid 0 0\n",
+        "/dev/sda1 /mnt/storage ext4 rw 0 0\n",
+        "overlay /var/lib/docker/overlay2/abc/merged overlay rw 0 0\n",
+        "malformed-line\n",
+    );
+
+    #[test]
+    fn reads_a_mount_line_and_skips_what_is_not_one() {
+        let mounts = parse_mounts(MOUNTS);
+        check!(mounts.len() == 5);
+        check!(
+            mounts[0]
+                == (
+                    "/dev/nvme0n1p2".to_string(),
+                    "/".to_string(),
+                    "ext4".to_string()
+                )
+        );
+    }
+
+    #[test]
+    fn auto_mode_keeps_real_volumes_and_drops_the_kernel_ones() {
+        let cfg = DiskConfig::default();
+        let selected: Vec<String> = select_mounts(parse_mounts(MOUNTS), &cfg)
+            .into_iter()
+            .map(|entry| entry.mount_point)
+            .collect();
+        check!(selected == vec!["/".to_string(), "/mnt/storage".to_string()]);
+    }
+
+    /// The overlay mounts a container leaves behind are what made the old
+    /// extension's disk list unreadable, so they have to stay out.
+    #[test]
+    fn auto_mode_drops_container_overlays() {
+        let selected = select_mounts(parse_mounts(MOUNTS), &DiskConfig::default());
+        check!(
+            !selected
+                .iter()
+                .any(|entry| entry.mount_point.contains("docker"))
+        );
+    }
+
+    #[test]
+    fn explicit_mode_takes_only_what_it_was_named() {
+        let cfg = DiskConfig {
+            mode: DiskMode::Explicit,
+            mounts: vec!["/run".to_string()],
+            ..Default::default()
+        };
+        let selected: Vec<String> = select_mounts(parse_mounts(MOUNTS), &cfg)
+            .into_iter()
+            .map(|entry| entry.mount_point)
+            .collect();
+        check!(selected == vec!["/run".to_string()]);
+    }
+
+    #[test]
+    fn totals_the_sectors_a_device_read_and_wrote() {
+        // Fields are: major minor name reads merged sectors_read ms writes merged sectors_written
+        let stats = parse_diskstats_sectors(
+            "259 0 nvme0n1 100 0 4000 50 200 0 6000 90 0 0 0\n   8 0 sda 1 2 3 4 5 6 7 8\n",
+        );
+        check!(stats.get("nvme0n1") == Some(&10_000));
+        check!(stats.get("sda") == Some(&10));
+    }
+
+    #[test]
+    fn skips_a_diskstats_line_it_cannot_use() {
+        let stats = parse_diskstats_sectors("259 0 nvme0n1 100 0 4000\n\n");
+        check!(stats.is_empty());
     }
 }

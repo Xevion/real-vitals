@@ -10,7 +10,7 @@ use tracing::warn;
 use crate::config::{NetworkConfig, NetworkMode};
 use crate::dbus::VitalsSignals;
 
-use super::{CollectorContext, buffer_capacity, make_interval, with_vitals};
+use super::{CollectorContext, buffer_capacity, bytes_per_sec, make_interval, with_vitals};
 
 const VIRTUAL_PREFIXES: &[&str] = &["lo", "docker", "veth", "br-", "virbr", "tun", "tap"];
 const SYS_CLASS_NET: &str = "/sys/class/net";
@@ -259,8 +259,8 @@ pub async fn run(mut ctx: CollectorContext) {
                             }
                             let (rx_bps, tx_bps) = match last_bytes.insert(name.clone(), (rx, tx)) {
                                 Some((prev_rx, prev_tx)) => (
-                                    (rx.saturating_sub(prev_rx) as f64 / elapsed) as u64,
-                                    (tx.saturating_sub(prev_tx) as f64 / elapsed) as u64,
+                                    bytes_per_sec(prev_rx, rx, elapsed),
+                                    bytes_per_sec(prev_tx, tx, elapsed),
                                 ),
                                 None => (0, 0),
                             };

@@ -114,4 +114,60 @@ mod tests {
         store.remove("disk_capacity", "/");
         check!(store.get("disk_capacity", "/").is_empty());
     }
+
+    /// Capacity is read once, when the buffer is created. A config reload that
+    /// widens retention only takes effect for keys that appear after it.
+    #[test]
+    fn a_later_capacity_does_not_resize_an_existing_buffer() {
+        let mut store = HistoryStore::new();
+        store.push("cpu", "total", 0.0, 2);
+        for i in 1..5 {
+            store.push("cpu", "total", i as f64, 100);
+        }
+        check!(store.get("cpu", "total").len() == 2);
+    }
+
+    #[test]
+    fn keys_and_categories_are_separate_namespaces() {
+        let mut store = HistoryStore::new();
+        store.push("net_rx", "wlan0", 1.0, 4);
+        store.push("net_tx", "wlan0", 2.0, 4);
+        store.push("net_rx", "eth0", 3.0, 4);
+
+        let values = |category, key| -> Vec<f64> {
+            store
+                .get(category, key)
+                .into_iter()
+                .map(|(_, v)| v)
+                .collect()
+        };
+        check!(values("net_rx", "wlan0") == vec![1.0]);
+        check!(values("net_tx", "wlan0") == vec![2.0]);
+        check!(values("net_rx", "eth0") == vec![3.0]);
+    }
+
+    #[test]
+    fn removing_one_key_leaves_the_rest_of_its_category() {
+        let mut store = HistoryStore::new();
+        store.push("net_rx", "wlan0", 1.0, 4);
+        store.push("net_rx", "eth0", 2.0, 4);
+        store.remove("net_rx", "eth0");
+
+        check!(store.get("net_rx", "wlan0").len() == 1);
+        check!(store.get("net_rx", "eth0").is_empty());
+    }
+
+    /// Samples carry a millisecond stamp so a plot plots against time; a whole
+    /// second would collapse ten samples from a 100ms collector onto one point.
+    #[test]
+    fn samples_are_stamped_in_the_order_they_arrived() {
+        let mut store = HistoryStore::new();
+        store.push("cpu", "total", 1.0, 4);
+        store.push("cpu", "total", 2.0, 4);
+
+        let samples = store.get("cpu", "total");
+        check!(samples.len() == 2);
+        check!(samples[0].0 <= samples[1].0);
+        check!(samples[0].0 > 1_600_000_000_000);
+    }
 }

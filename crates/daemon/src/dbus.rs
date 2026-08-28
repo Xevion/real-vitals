@@ -206,3 +206,45 @@ impl Vitals {
             .map_err(|_| zbus::fdo::Error::Failed("config watch channel closed".to_string()))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use assert2::check;
+
+    use super::*;
+
+    /// Every category the extension can ask GetHistory for needs a window, or a
+    /// plot silently falls back to a window the buffer does not actually hold.
+    #[test]
+    fn every_history_category_reports_its_retention() {
+        let mut cfg = Config::default();
+        cfg.cpu.history_retention_secs = 30;
+        cfg.memory.history_retention_secs = 45;
+        cfg.network.history_retention_secs = 90;
+        cfg.disk.capacity_retention_secs = 3600;
+        cfg.disk.throughput_retention_secs = 120;
+
+        let windows = history_windows(&cfg);
+        check!(windows.len() == 6);
+        check!(windows["cpu"] == 30);
+        check!(windows["memory"] == 45);
+        check!(windows["disk_capacity"] == 3600);
+        check!(windows["disk_throughput"] == 120);
+    }
+
+    /// Both directions come off one collector, so they share its retention.
+    #[test]
+    fn the_two_network_directions_share_a_window() {
+        let cfg = Config::default();
+        let windows = history_windows(&cfg);
+        check!(windows["net_rx"] == cfg.network.history_retention_secs);
+        check!(windows["net_tx"] == cfg.network.history_retention_secs);
+    }
+
+    #[test]
+    fn the_display_mode_crosses_the_bus_as_the_name_the_extension_reads() {
+        check!(config::DiskDisplay::FreeGib.as_str() == "free_gib");
+        check!(config::DiskDisplay::UsedGib.as_str() == "used_gib");
+        check!(config::DiskDisplay::Percent.as_str() == "percent");
+    }
+}

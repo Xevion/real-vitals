@@ -175,4 +175,53 @@ mod tests {
         check!(cfg.disk.display == DiskDisplay::FreeGib);
         check!(cfg.cpu.interval_ms == 100);
     }
+
+    fn write_config(body: &str) -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, body).expect("the config is written");
+        (dir, path)
+    }
+
+    /// Config is hand-edited and hot-reloaded, so a file naming one tunable has
+    /// to leave every other one at its default rather than zeroing it.
+    #[test]
+    fn a_partial_file_leaves_the_rest_at_their_defaults() {
+        let (_dir, path) = write_config("[cpu]\ninterval_ms = 500\n");
+        let cfg = load(&path).expect("a partial config parses");
+
+        check!(cfg.cpu.interval_ms == 500);
+        check!(cfg.cpu.history_retention_secs == CpuConfig::default().history_retention_secs);
+        check!(cfg.memory.interval_ms == MemoryConfig::default().interval_ms);
+        check!(cfg.disk.capacity_interval_secs == DiskConfig::default().capacity_interval_secs);
+    }
+
+    #[test]
+    fn a_missing_file_is_the_default_configuration() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let cfg = load(&dir.path().join("absent.toml")).expect("an absent config is not an error");
+
+        check!(cfg.cpu.interval_ms == CpuConfig::default().interval_ms);
+        check!(cfg.network.mode == NetworkMode::Auto);
+    }
+
+    #[test]
+    fn modes_and_labels_come_through_as_written() {
+        let (_dir, path) = write_config(
+            "[network]\nmode = \"allowlist\"\ninterfaces = [\"eno1\"]\n\n[network.labels]\neno1 = \"Desk\"\n\n[disk]\nmode = \"explicit\"\nmounts = [\"/\"]\ndisplay = \"percent\"\n",
+        );
+        let cfg = load(&path).expect("a full config parses");
+
+        check!(cfg.network.mode == NetworkMode::Allowlist);
+        check!(cfg.network.interfaces == vec!["eno1".to_string()]);
+        check!(cfg.network.labels["eno1"] == "Desk");
+        check!(cfg.disk.mode == DiskMode::Explicit);
+        check!(cfg.disk.display == DiskDisplay::Percent);
+    }
+
+    #[test]
+    fn a_malformed_file_is_an_error_rather_than_a_silent_default() {
+        let (_dir, path) = write_config("[cpu]\ninterval_ms = \"every so often\"\n");
+        check!(load(&path).is_err());
+    }
 }

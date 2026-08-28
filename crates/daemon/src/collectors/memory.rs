@@ -11,7 +11,12 @@ fn read_mem_bytes() -> Result<(u64, u64)> {
         path: PROC_MEMINFO,
         source,
     })?;
+    parse_mem_bytes(&content)
+}
 
+/// Returns (used, total) in bytes. Used is derived from MemAvailable rather
+/// than MemFree, so cache the kernel can hand back does not read as used.
+fn parse_mem_bytes(content: &str) -> Result<(u64, u64)> {
     let mut total_kb = None;
     let mut available_kb = None;
     for line in content.lines() {
@@ -76,5 +81,52 @@ pub async fn run(mut ctx: CollectorContext) {
             }
             () = ctx.token.cancelled() => break,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use assert2::check;
+
+    use super::*;
+
+    const SAMPLE: &str = "MemTotal:       32768 kB\nMemFree:         2048 kB\nBuffers:          512 kB\nMemAvailable:    8192 kB\nCached:          4096 kB\n";
+
+    #[test]
+    fn reports_used_and_total_in_bytes() {
+        let (used, total) = parse_mem_bytes(SAMPLE).expect("meminfo parses");
+        check!(total == 32768 * 1024);
+        check!(used == (32768 - 8192) * 1024);
+    }
+
+    #[test]
+    fn measures_used_against_available_rather_than_free() {
+        let (used, _) = parse_mem_bytes(SAMPLE).expect("meminfo parses");
+        // MemFree is 2048 kB; counting reclaimable cache as used would say so.
+        check!(used != (32768 - 2048) * 1024);
+    }
+
+    #[test]
+    fn rejects_a_file_missing_either_field() {
+        check!(parse_mem_bytes("MemTotal: 32768 kB\n").is_err());
+        check!(parse_mem_bytes("MemAvailable: 8192 kB\n").is_err());
+        check!(parse_mem_bytes("").is_err());
+    }
+
+    /// The two fields are sampled at slightly different moments, so available
+    /// can read above total; that is a zero, not an underflow.
+    #[test]
+    fn never_reports_more_used_than_there_is() {
+        let (used, total) =
+            parse_mem_bytes("MemTotal: 100 kB\nMemAvailable: 200 kB\n").expect("meminfo parses");
+        check!(used == 0);
+        check!(total == 100 * 1024);
+    }
+
+    #[test]
+    fn reads_a_size_around_its_unit_and_padding() {
+        check!(parse_kb("   32768 kB") == Some(32768));
+        check!(parse_kb("32768kB") == Some(32768));
+        check!(parse_kb("not a number") == None);
     }
 }
