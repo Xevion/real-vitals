@@ -1,0 +1,80 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  daemon:
+    name: daemon
+    runs-on: ubuntu-latest
+    env:
+      # Clippy is advisory locally; on CI a lint is a failure.
+      RUSTFLAGS: -Dwarnings
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just,cargo-nextest
+
+      - name: Format
+        run: cargo fmt --all --check
+
+      - name: Lint
+        run: just check-daemon
+
+      - name: Test
+        run: just test-daemon
+
+  extension:
+    name: extension
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('packages/extension/bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
+
+      - name: Install
+        run: bun install --frozen-lockfile
+        working-directory: packages/extension
+
+      - name: Type check and lint
+        run: just check-extension
+
+      - name: Test
+        run: just test-extension
+
+      - name: Build
+        run: bun run build.ts
+        working-directory: packages/extension
+
+      # Shell 42 evaluates the entry points as classic scripts. An `exports`
+      # reference in either means something up the import graph re-exported
+      # from an entry point, and the extension will not load.
+      - name: Check the bundle against the Shell 42 loader
+        run: |
+          if grep -nE 'exports|__esModule' dist/extension.js dist/prefs.js; then
+            echo "::error::bundled entry points must not reference exports"
+            exit 1
+          fi
+        working-directory: packages/extension

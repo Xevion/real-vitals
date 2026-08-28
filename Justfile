@@ -7,13 +7,21 @@ default:
     @just --list
 
 # Type check, lint, and format check everything
-check:
+check: check-daemon check-extension
+
+check-daemon:
     cargo clippy --workspace --all-targets
+
+check-extension:
     cd packages/extension && bunx tsc --noEmit -p .
     cd packages/extension && bunx biome check .
 
-test:
+test: test-daemon test-extension
+
+test-daemon:
     cargo nextest run --workspace
+
+test-extension:
     cd packages/extension && bunx vitest run
 
 # Re-run the extension tests as files change
