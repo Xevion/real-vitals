@@ -24,6 +24,11 @@ export function formatBytesLong(bytes: number): string {
 	return `${value.toFixed(unit > 0 ? 1 : 0)} ${LONG_UNITS[unit] ?? "B"}`;
 }
 
+/** Byte rate for prose, e.g. "12.3 MiB/s". */
+export function formatRate(bytesPerSecond: number): string {
+	return `${formatBytesLong(bytesPerSecond)}/s`;
+}
+
 /** Percentage padded to a constant 4 columns, e.g. "  7%", "100%". */
 export function formatPercent(value: number): string {
 	const clamped = Math.min(100, Math.max(0, value));

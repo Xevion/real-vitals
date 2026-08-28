@@ -1,10 +1,12 @@
 use std::collections::{HashMap, VecDeque};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// Milliseconds, not seconds: collectors sample as fast as every 100ms, and a
+/// whole-second stamp would collapse ten samples onto one x position.
 fn now_unix() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
+        .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
 }
 
@@ -61,7 +63,8 @@ impl HistoryStore {
     }
 
     pub fn remove(&mut self, category: &str, key: &str) {
-        self.buffers.remove(&(category.to_string(), key.to_string()));
+        self.buffers
+            .remove(&(category.to_string(), key.to_string()));
     }
 }
 
@@ -77,7 +80,11 @@ mod tests {
         for i in 0..5 {
             store.push("cpu", "total", i as f64, 3);
         }
-        let values: Vec<f64> = store.get("cpu", "total").into_iter().map(|(_, v)| v).collect();
+        let values: Vec<f64> = store
+            .get("cpu", "total")
+            .into_iter()
+            .map(|(_, v)| v)
+            .collect();
         check!(values == vec![2.0, 3.0, 4.0]);
     }
 

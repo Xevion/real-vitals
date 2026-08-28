@@ -1,4 +1,4 @@
-import { connectVitalsProxy } from "./dbus.ts";
+import { connectVitalsProxy, snapshot } from "./dbus.ts";
 
 const { Adw, Gtk } = imports.gi;
 
@@ -32,7 +32,8 @@ function fillPreferencesWindow(window: InstanceType<typeof Adw.PreferencesWindow
 	connectVitalsProxy()
 		.then((proxy) => {
 			statusRow.set_title("Connected");
-			statusRow.set_subtitle(`CPU ${proxy.CpuPercent.toFixed(0)}%`);
+			const cpu = snapshot(proxy).cpuPercent;
+			statusRow.set_subtitle(cpu === null ? "No reading yet" : `CPU ${cpu.toFixed(0)}%`);
 
 			reloadButton.connect("clicked", () => {
 				proxy.ReloadConfigRemote((_result, error) => {

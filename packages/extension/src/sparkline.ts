@@ -1,54 +1,194 @@
-const { St, GObject } = imports.gi;
+import type { Sample } from "./series.ts";
+
+const { St, GObject, Clutter } = imports.gi;
 
 const PADDING = 2;
+const CORNER = 4;
 
+export type Rgb = [number, number, number];
+export type Rgba = [number, number, number, number];
+
+/** Slate rather than pure black: a neutral-grey wash reads dirty over white. */
+const LIGHT_SURFACE: Rgba = [0.11, 0.15, 0.23, 0.055];
+const LIGHT_AXIS: Rgba = [0.11, 0.15, 0.23, 0.16];
+const DARK_SURFACE: Rgba = [1, 1, 1, 0.05];
+const DARK_AXIS: Rgba = [1, 1, 1, 0.13];
+
+/** A saturated trace needs a heavier wash to register on white than on black. */
+const LIGHT_FILL_ALPHA = 0.18;
+const DARK_FILL_ALPHA = 0.15;
+
+function roundedRect(cr: any, x: number, y: number, width: number, height: number, radius: number): void {
+	const r = Math.min(radius, width / 2, height / 2);
+	cr.newSubPath();
+	cr.arc(x + width - r, y + r, r, -Math.PI / 2, 0);
+	cr.arc(x + width - r, y + height - r, r, 0, Math.PI / 2);
+	cr.arc(x + r, y + height - r, r, Math.PI / 2, Math.PI);
+	cr.arc(x + r, y + r, r, Math.PI, 1.5 * Math.PI);
+	cr.closePath();
+}
+
+export interface PlotSeries {
+	points: Sample[];
+	rgb: Rgb;
+}
+
+/**
+ * Multi-series time plot. X is derived from each sample's timestamp rather than
+ * its index, so the trace slides left continuously between samples instead of
+ * jumping a whole column when a new one lands.
+ */
 export const Sparkline: any = GObject.registerClass(
 	class Sparkline extends St.DrawingArea {
-		private _values: number[] = [];
+		/** Only series with enough points to draw; refreshed when the data changes. */
+		private _plots: PlotSeries[] = [];
+		private _windowMs = 60_000;
+		private _zeroBased = true;
+		private _fixedWidth = 80;
+		private _fixedHeight = 20;
+		private _surface: Rgba = DARK_SURFACE;
+		private _axis: Rgba = DARK_AXIS;
+		private _fillAlpha = DARK_FILL_ALPHA;
+		private _timeline: any = null;
 
-		setValues(values: number[]) {
-			this._values = values;
-			this.queue_repaint();
+		setTheme(dark: boolean): void {
+			this._surface = dark ? DARK_SURFACE : LIGHT_SURFACE;
+			this._axis = dark ? DARK_AXIS : LIGHT_AXIS;
+			this._fillAlpha = dark ? DARK_FILL_ALPHA : LIGHT_FILL_ALPHA;
+			if ((this as any).mapped) (this as any).queue_repaint();
 		}
 
-		vfunc_repaint(): void {
-			const cr: any = (this as any).get_context();
-			const [width, height] = (this as any).get_surface_size();
-			const values = this._values;
+		setFixedSize(width: number, height: number): void {
+			this._fixedWidth = width;
+			this._fixedHeight = height;
+			(this as any).queue_relayout();
+		}
 
-			cr.setSourceRGBA(1, 1, 1, 0);
-			cr.paint();
+		// St.DrawingArea reports a zero natural size, so an explicit request is
+		// required; without one it is repainted before ever being allocated.
+		vfunc_get_preferred_width(): [number, number] {
+			return [this._fixedWidth, this._fixedWidth];
+		}
 
-			if (values.length < 2) {
-				cr.$dispose();
-				return;
+		vfunc_get_preferred_height(): [number, number] {
+			return [this._fixedHeight, this._fixedHeight];
+		}
+
+		setSeries(series: PlotSeries[], windowSecs: number, zeroBased: boolean): void {
+			this._plots = series.filter((plot) => plot.points.length >= 2);
+			this._windowMs = windowSecs * 1000;
+			this._zeroBased = zeroBased;
+			if ((this as any).mapped) (this as any).queue_repaint();
+		}
+
+		/** Drives a repaint every frame so the trace scrolls smoothly with the clock. */
+		vfunc_map(): void {
+			(St.DrawingArea.prototype as any).vfunc_map.call(this);
+			if (this._timeline) return;
+			this._timeline = Clutter.Timeline.new_for_actor(this, 1000);
+			this._timeline.set_repeat_count(-1);
+			this._timeline.connect("new-frame", () => (this as any).queue_repaint());
+			this._timeline.start();
+		}
+
+		vfunc_unmap(): void {
+			if (this._timeline) {
+				this._timeline.stop();
+				this._timeline.run_dispose();
+				this._timeline = null;
 			}
+			(St.DrawingArea.prototype as any).vfunc_unmap.call(this);
+		}
 
-			const min = Math.min(...values);
-			const max = Math.max(...values);
-			const range = max - min || 1;
-			const usableWidth = width - PADDING * 2;
-			const usableHeight = height - PADDING * 2;
-			const step = usableWidth / (values.length - 1);
+		/** One shared scale, so two lines on the same graph stay comparable. */
+		private scale(): [number, number] {
+			let min = this._zeroBased ? 0 : Number.POSITIVE_INFINITY;
+			let max = Number.NEGATIVE_INFINITY;
+			for (const plot of this._plots) {
+				for (const point of plot.points) {
+					if (point.v < min) min = point.v;
+					if (point.v > max) max = point.v;
+				}
+			}
+			return [min, max - min || 1];
+		}
 
-			const pointAt = (index: number, value: number): [number, number] => {
-				const x = PADDING + index * step;
-				const normalized = (value - min) / range;
-				const y = PADDING + usableHeight - normalized * usableHeight;
-				return [x, y];
-			};
-
-			cr.setSourceRGBA(0.4, 0.7, 1.0, 0.9);
-			cr.setLineWidth(1.5);
-			values.forEach((value, index) => {
-				const [x, y] = pointAt(index, value);
+		/**
+		 * Walks one plot's points. The value holds until the next sample, so the
+		 * last one carries out to `rightX` rather than leaving a leading-edge gap.
+		 */
+		private trace(
+			cr: any,
+			plot: PlotSeries,
+			xOf: (t: number) => number,
+			yOf: (v: number) => number,
+			rightX: number,
+		): void {
+			plot.points.forEach((point, index) => {
+				const x = Math.max(PADDING, xOf(point.t));
+				const y = yOf(point.v);
 				if (index === 0) {
 					cr.moveTo(x, y);
 				} else {
 					cr.lineTo(x, y);
 				}
 			});
+			const last = plot.points[plot.points.length - 1];
+			if (last) cr.lineTo(rightX, yOf(last.v));
+		}
+
+		vfunc_repaint(): void {
+			const cr: any = (this as any).get_context();
+			const [width, height] = (this as any).get_surface_size();
+
+			cr.setSourceRGBA(1, 1, 1, 0);
+			cr.paint();
+
+			if (width <= 0 || height <= 0) {
+				cr.$dispose();
+				return;
+			}
+
+			roundedRect(cr, 0, 0, width, height, CORNER);
+			cr.setSourceRGBA(...this._surface);
+			cr.fill();
+
+			cr.setSourceRGBA(...this._axis);
+			cr.setLineWidth(1);
+			cr.moveTo(PADDING, height - PADDING + 0.5);
+			cr.lineTo(width - PADDING, height - PADDING + 0.5);
 			cr.stroke();
+
+			const now = Date.now();
+			if (this._plots.length === 0) {
+				cr.$dispose();
+				return;
+			}
+
+			const [min, range] = this.scale();
+			const usableWidth = width - PADDING * 2;
+			const usableHeight = height - PADDING * 2;
+			const baseY = PADDING + usableHeight;
+			const xOf = (t: number) => PADDING + usableWidth * (1 - Math.min(1, (now - t) / this._windowMs));
+			const yOf = (v: number) => baseY - ((v - min) / range) * usableHeight;
+
+			const rightX = PADDING + usableWidth;
+
+			for (const plot of this._plots) {
+				const [r, g, b] = plot.rgb;
+				this.trace(cr, plot, xOf, yOf, rightX);
+				cr.lineTo(rightX, baseY);
+				cr.lineTo(Math.max(PADDING, xOf(plot.points[0]?.t ?? now)), baseY);
+				cr.closePath();
+				cr.setSourceRGBA(r, g, b, this._fillAlpha);
+				cr.fill();
+
+				this.trace(cr, plot, xOf, yOf, rightX);
+				cr.setSourceRGBA(r, g, b, 0.95);
+				cr.setLineWidth(1.5);
+				cr.stroke();
+			}
+
 			cr.$dispose();
 		}
 	},

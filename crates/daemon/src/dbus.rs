@@ -21,6 +21,7 @@ pub struct Vitals {
     pub mem_used_bytes: u64,
     pub mem_total_bytes: u64,
     pub net_interfaces: HashMap<String, NetStats>,
+    pub net_labels: HashMap<String, String>,
     pub disk_capacity: HashMap<String, DiskCapacityStats>,
     pub disk_throughput: HashMap<String, u64>,
     pub disk_labels: HashMap<String, String>,
@@ -42,6 +43,7 @@ impl Vitals {
             mem_used_bytes: 0,
             mem_total_bytes: 0,
             net_interfaces: HashMap::new(),
+            net_labels: HashMap::new(),
             disk_capacity: HashMap::new(),
             disk_throughput: HashMap::new(),
             disk_labels: HashMap::new(),
@@ -74,6 +76,12 @@ impl Vitals {
     #[zbus(property)]
     fn net_interfaces(&self) -> HashMap<String, NetStats> {
         self.net_interfaces.clone()
+    }
+
+    /// Interface name to display name ("Ethernet", "Wi-Fi", "Tailscale", ...).
+    #[zbus(property)]
+    fn net_labels(&self) -> HashMap<String, String> {
+        self.net_labels.clone()
     }
 
     /// Initial-state snapshot only; per-mount deltas arrive via DiskCapacityChanged.

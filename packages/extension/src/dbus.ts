@@ -10,6 +10,7 @@ const INTERFACE_XML = `
     <property name="MemUsedBytes" type="t" access="read"/>
     <property name="MemTotalBytes" type="t" access="read"/>
     <property name="NetInterfaces" type="a{s(tt)}" access="read"/>
+    <property name="NetLabels" type="a{ss}" access="read"/>
     <property name="DiskCapacity" type="a{s(tt)}" access="read"/>
     <property name="DiskThroughput" type="a{st}" access="read"/>
     <property name="DiskLabels" type="a{ss}" access="read"/>
@@ -57,15 +58,22 @@ export type VitalsSignalName =
 	| "DiskMountAdded"
 	| "DiskMountRemoved";
 
+/**
+ * Every property is nullable at runtime. GJS hands back null for any property
+ * the proxy has not cached yet, which happens on the first PropertiesChanged
+ * after the daemon restarts and for any property that signal did not carry.
+ * Read them through `snapshot()` rather than touching these directly.
+ */
 export interface VitalsProxy {
-	readonly CpuPercent: number;
-	readonly MemUsedBytes: number;
-	readonly MemTotalBytes: number;
-	readonly NetInterfaces: Record<string, NetStats>;
-	readonly DiskCapacity: Record<string, DiskCapacityStats>;
-	readonly DiskThroughput: Record<string, number>;
-	readonly DiskLabels: Record<string, string>;
-	readonly DiskDisplay: string;
+	readonly CpuPercent: number | null;
+	readonly MemUsedBytes: number | null;
+	readonly MemTotalBytes: number | null;
+	readonly NetInterfaces: Record<string, NetStats> | null;
+	readonly NetLabels: Record<string, string> | null;
+	readonly DiskCapacity: Record<string, DiskCapacityStats> | null;
+	readonly DiskThroughput: Record<string, number> | null;
+	readonly DiskLabels: Record<string, string> | null;
+	readonly DiskDisplay: string | null;
 	readonly g_name_owner: string | null;
 
 	GetHistoryRemote(
@@ -97,6 +105,43 @@ export function connectVitalsProxy(): Promise<VitalsProxy> {
 			}
 		});
 	});
+}
+
+export interface VitalsSnapshot {
+	cpuPercent: number | null;
+	memUsedBytes: number | null;
+	memTotalBytes: number | null;
+	netInterfaces: Record<string, NetStats> | null;
+	netLabels: Record<string, string> | null;
+	diskCapacity: Record<string, DiskCapacityStats> | null;
+	diskThroughput: Record<string, number> | null;
+	diskLabels: Record<string, string> | null;
+}
+
+function num(value: number | null | undefined): number | null {
+	return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function map<T>(value: Record<string, T> | null | undefined): Record<string, T> | null {
+	return value && typeof value === "object" ? value : null;
+}
+
+/**
+ * Reads the proxy's cached properties, normalising every absent or malformed
+ * one to null. A null field means "no news", not "zero" — callers keep their
+ * previous value rather than rendering a bogus reading.
+ */
+export function snapshot(proxy: VitalsProxy): VitalsSnapshot {
+	return {
+		cpuPercent: num(proxy.CpuPercent),
+		memUsedBytes: num(proxy.MemUsedBytes),
+		memTotalBytes: num(proxy.MemTotalBytes),
+		netInterfaces: map(proxy.NetInterfaces),
+		netLabels: map(proxy.NetLabels),
+		diskCapacity: map(proxy.DiskCapacity),
+		diskThroughput: map(proxy.DiskThroughput),
+		diskLabels: map(proxy.DiskLabels),
+	};
 }
 
 export function getHistory(proxy: VitalsProxy, category: string, key: string): Promise<HistorySample[]> {

@@ -1,24 +1,12 @@
 import { LevelBar } from "./levelbar.ts";
+import type { SectionView } from "./model.ts";
+import { makeIcon, type Tooltip } from "./widgets.ts";
 
-const { St, Clutter, GLib, Gio } = imports.gi;
-const Main = imports.ui.main;
-const Me = imports.misc.extensionUtils.getCurrentExtension();
+const { St, Clutter } = imports.gi;
 
 const ICON_SIZE = 15;
 const BAR_WIDTH = 5;
 const BAR_HEIGHT = 15;
-const HOVER_DELAY_MS = 320;
-const TOOLTIP_GAP = 4;
-
-function loadIcon(name: string): InstanceType<typeof St.Icon> {
-	const path = GLib.build_filenamev([Me.path, "icons", `${name}.svg`]);
-	return new St.Icon({
-		gicon: Gio.icon_new_for_string(path),
-		icon_size: ICON_SIZE,
-		style_class: "real-vitals-icon",
-		y_align: Clutter.ActorAlign.CENTER,
-	});
-}
 
 /** St.Label that skips the relayout when the rendered text is unchanged. */
 export class ValueLabel {
@@ -37,63 +25,14 @@ export class ValueLabel {
 	}
 }
 
-/** Single floating label reused by every panel group, parented to the Shell's UI group. */
-export class Tooltip {
-	private readonly label: any;
-	private timeoutId = 0;
-
-	constructor() {
-		this.label = new St.Label({ style_class: "real-vitals-tooltip", visible: false });
-		Main.layoutManager.uiGroup.add_child(this.label);
-	}
-
-	scheduleFor(actor: any, provider: () => string): void {
-		this.cancelPending();
-		this.timeoutId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, HOVER_DELAY_MS, () => {
-			this.timeoutId = 0;
-			this.showFor(actor, provider());
-			return GLib.SOURCE_REMOVE;
-		});
-	}
-
-	hide(): void {
-		this.cancelPending();
-		this.label.hide();
-	}
-
-	destroy(): void {
-		this.cancelPending();
-		this.label.destroy();
-	}
-
-	private cancelPending(): void {
-		if (this.timeoutId) {
-			GLib.source_remove(this.timeoutId);
-			this.timeoutId = 0;
-		}
-	}
-
-	private showFor(actor: any, text: string): void {
-		this.label.set_text(text);
-		this.label.show();
-
-		const [anchorX, anchorY] = actor.get_transformed_position();
-		const [anchorWidth, anchorHeight] = actor.get_transformed_size();
-		const [, width] = this.label.get_preferred_width(-1);
-		const maxX = Math.max(0, Main.layoutManager.primaryMonitor.width - width);
-		this.label.set_position(
-			Math.round(Math.min(maxX, Math.max(0, anchorX + anchorWidth / 2 - width / 2))),
-			Math.round(anchorY + anchorHeight + TOOLTIP_GAP),
-		);
-	}
-}
-
 /** One icon-led cluster in the panel, hoverable for a detail tooltip. */
 export class PanelGroup {
 	readonly actor: any;
+	readonly sectionId: string;
 	private hoverId = 0;
 
-	constructor(iconName: string) {
+	constructor(sectionId: string, iconName: string) {
+		this.sectionId = sectionId;
 		this.actor = new St.BoxLayout({
 			vertical: false,
 			style_class: "real-vitals-group",
@@ -101,7 +40,7 @@ export class PanelGroup {
 			reactive: true,
 			track_hover: true,
 		});
-		this.actor.add_child(loadIcon(iconName));
+		this.actor.add_child(makeIcon(iconName, ICON_SIZE));
 	}
 
 	addTag(text: string): ValueLabel {
@@ -128,7 +67,7 @@ export class PanelGroup {
 		return bar;
 	}
 
-	attachTooltip(tooltip: Tooltip, provider: () => string): void {
+	attachTooltip(tooltip: Tooltip, provider: () => SectionView): void {
 		this.hoverId = this.actor.connect("notify::hover", () => {
 			if (this.actor.hover) {
 				tooltip.scheduleFor(this.actor, provider);
@@ -136,6 +75,13 @@ export class PanelGroup {
 				tooltip.hide();
 			}
 		});
+	}
+
+	/** True when `x` falls inside this group's on-screen allocation. */
+	containsX(x: number): boolean {
+		const [left] = this.actor.get_transformed_position();
+		const [width] = this.actor.get_transformed_size();
+		return x >= left && x < left + width;
 	}
 
 	destroy(): void {

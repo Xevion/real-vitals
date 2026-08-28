@@ -1,0 +1,46 @@
+export type Tone = "neutral" | "down" | "up";
+
+/** Column widths in px. Every numeric reading occupies a fixed column so that a
+ *  changing value repaints in place instead of resizing its row. */
+export const W_PERCENT = 58;
+export const W_BYTES = 86;
+export const W_RATE = 98;
+export const W_NOTE = 56;
+/** Non-numeric text that has no meaningful column; sized to its content. */
+export const W_NATURAL = 0;
+
+export interface Reading {
+	/** Direction glyph rendered in its own coloured label. */
+	glyph?: string;
+	tone?: Tone;
+	value: string;
+	width: number;
+}
+
+export interface StatRow {
+	label: string;
+	readings: Reading[];
+}
+
+export interface SeriesSpec {
+	/** Key into the extension's local sample store. */
+	id: string;
+	label: string;
+	tone: Tone;
+	/** Daemon history to seed from on first use, when one corresponds. */
+	seed?: { category: string; key: string };
+}
+
+/** Everything the tooltip and the menu need to render one metric, either depth. */
+export interface SectionView {
+	id: string;
+	title: string;
+	icon: string;
+	summary: Reading[];
+	fraction: number | null;
+	rows: StatRow[];
+	series: SeriesSpec[];
+	windowSecs: number;
+	/** Rates read honestly against zero; absolute quantities scale to their range. */
+	zeroBased: boolean;
+}

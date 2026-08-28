@@ -66,6 +66,10 @@ pub struct NetworkConfig {
     pub interval_ms: u64,
     pub history_retention_secs: u64,
     pub change_threshold_bps: u64,
+    /// Drop links whose operstate is "down" — an adapter that is off, not merely disconnected.
+    pub hide_inactive: bool,
+    /// Interface name to display name, overriding the daemon's classification.
+    pub labels: HashMap<String, String>,
 }
 
 impl Default for NetworkConfig {
@@ -76,6 +80,8 @@ impl Default for NetworkConfig {
             interval_ms: 200,
             history_retention_secs: 60,
             change_threshold_bps: 1024,
+            hide_inactive: true,
+            labels: HashMap::new(),
         }
     }
 }
