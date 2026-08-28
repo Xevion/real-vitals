@@ -87,6 +87,7 @@ pub async fn run(mut ctx: CollectorContext) {
 #[cfg(test)]
 mod tests {
     use assert2::check;
+    use rstest::rstest;
 
     use super::*;
 
@@ -106,11 +107,13 @@ mod tests {
         check!(used != (32768 - 2048) * 1024);
     }
 
-    #[test]
-    fn rejects_a_file_missing_either_field() {
-        check!(parse_mem_bytes("MemTotal: 32768 kB\n").is_err());
-        check!(parse_mem_bytes("MemAvailable: 8192 kB\n").is_err());
-        check!(parse_mem_bytes("").is_err());
+    #[rstest]
+    #[case::missing_available("MemTotal: 32768 kB\n")]
+    #[case::missing_total("MemAvailable: 8192 kB\n")]
+    #[case::empty_file("")]
+    #[case::a_size_that_is_not_a_number("MemTotal: plenty kB\nMemAvailable: 8192 kB\n")]
+    fn rejects_a_file_missing_either_field(#[case] content: &str) {
+        check!(parse_mem_bytes(content).is_err());
     }
 
     /// The two fields are sampled at slightly different moments, so available
@@ -123,10 +126,16 @@ mod tests {
         check!(total == 100 * 1024);
     }
 
-    #[test]
-    fn reads_a_size_around_its_unit_and_padding() {
-        check!(parse_kb("   32768 kB") == Some(32768));
-        check!(parse_kb("32768kB") == Some(32768));
-        check!(parse_kb("not a number") == None);
+    #[rstest]
+    #[case::padded_and_suffixed("   32768 kB", Some(32768))]
+    #[case::no_space_before_the_unit("32768kB", Some(32768))]
+    #[case::no_unit_at_all("32768", Some(32768))]
+    #[case::not_a_number("not a number", None)]
+    #[case::nothing("", None)]
+    fn reads_a_size_around_its_unit_and_padding(
+        #[case] field: &str,
+        #[case] expected: Option<u64>,
+    ) {
+        check!(parse_kb(field) == expected);
     }
 }

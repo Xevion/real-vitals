@@ -48,32 +48,31 @@ describe("splitBytes", () => {
 	});
 });
 
-describe("quantizer bands", () => {
-	const quantizers = [PANEL_BYTES, new BytesQuantizer({ figures: 3, long: true, suffix: "/s" })];
-
+describe.each([
+	{ name: "the panel's two figures", quantizer: PANEL_BYTES },
+	{ name: "a detail rate's three", quantizer: new BytesQuantizer({ figures: 3, long: true, suffix: "/s" }) },
+])("bands at $name", ({ quantizer }) => {
 	it("contain the value they rendered", () => {
-		for (const quantizer of quantizers) {
-			fc.assert(
-				fc.property(bytes, (value) => {
-					const band = quantizer.band(value);
-					expect(band.lo).toBeLessThanOrEqual(value);
-					expect(band.hi).toBeGreaterThanOrEqual(value);
-				}),
-			);
-		}
+		fc.assert(
+			fc.property(bytes, (value) => {
+				const band = quantizer.band(value);
+				expect(band.lo).toBeLessThanOrEqual(value);
+				expect(band.hi).toBeGreaterThanOrEqual(value);
+			}),
+		);
 	});
 
 	it("never widen past the reading either side of them", () => {
-		for (const quantizer of quantizers) {
-			fc.assert(
-				fc.property(bytes, (value) => {
-					const band = quantizer.band(value);
-					expect(band.lo).toBeLessThan(band.hi);
-				}),
-			);
-		}
+		fc.assert(
+			fc.property(bytes, (value) => {
+				const band = quantizer.band(value);
+				expect(band.lo).toBeLessThan(band.hi);
+			}),
+		);
 	});
+});
 
+describe("quantizer bands", () => {
 	it("hold a panel reading to its column", () => {
 		fc.assert(
 			fc.property(bytes, (value) => {

@@ -95,10 +95,15 @@ pub async fn run(mut ctx: CollectorContext) {
 #[cfg(test)]
 mod tests {
     use assert2::check;
+    use rstest::rstest;
 
     use super::*;
 
     const SAMPLE: &str = "cpu  100 20 30 700 50 0 0 0 0 0\ncpu0 50 10 15 350 25 0 0 0 0 0\n";
+
+    fn ticks(idle: u64, total: u64) -> CpuTicks {
+        CpuTicks { idle, total }
+    }
 
     #[test]
     fn counts_iowait_as_idle_and_everything_as_total() {
@@ -107,54 +112,29 @@ mod tests {
         check!(ticks.total == 900);
     }
 
-    #[test]
-    fn rejects_a_file_it_cannot_read_a_cpu_line_from() {
-        check!(parse_cpu_ticks("").is_err());
-        check!(parse_cpu_ticks("cpu 1 2 3\n").is_err());
+    #[rstest]
+    #[case::empty_file("")]
+    #[case::too_few_fields("cpu 1 2 3\n")]
+    #[case::a_first_line_that_is_not_the_cpu_line("intr 12345 0 0\n")]
+    fn rejects_a_file_it_cannot_read_a_cpu_line_from(#[case] content: &str) {
+        check!(parse_cpu_ticks(content).is_err());
     }
 
-    #[test]
-    fn busy_is_the_share_of_the_interval_that_was_not_idle() {
-        let prev = CpuTicks {
-            idle: 100,
-            total: 200,
-        };
-        let current = CpuTicks {
-            idle: 150,
-            total: 300,
-        };
-        check!(percent_between(&prev, &current) == Some(50.0));
-    }
-
-    #[test]
-    fn a_fully_idle_and_a_fully_busy_interval_read_as_their_extremes() {
-        let base = CpuTicks {
-            idle: 100,
-            total: 200,
-        };
-        let idle = CpuTicks {
-            idle: 200,
-            total: 300,
-        };
-        let busy = CpuTicks {
-            idle: 100,
-            total: 300,
-        };
-        check!(percent_between(&base, &idle) == Some(0.0));
-        check!(percent_between(&base, &busy) == Some(100.0));
-    }
-
-    /// Two reads inside one tick of the kernel's clock; there is no sample yet.
-    #[test]
-    fn an_interval_with_no_ticks_in_it_has_no_reading() {
-        let ticks = CpuTicks {
-            idle: 100,
-            total: 200,
-        };
-        let same = CpuTicks {
-            idle: 100,
-            total: 200,
-        };
-        check!(percent_between(&ticks, &same).is_none());
+    #[rstest]
+    #[case::half_the_interval_was_idle(100, 200, 150, 300, Some(50.0))]
+    #[case::nothing_ran(100, 200, 200, 300, Some(0.0))]
+    #[case::nothing_was_idle(100, 200, 100, 300, Some(100.0))]
+    #[case::two_reads_inside_one_kernel_tick(100, 200, 100, 200, None)]
+    #[case::counters_that_went_backwards(100, 200, 50, 100, None)]
+    fn busy_is_the_share_of_the_interval_that_was_not_idle(
+        #[case] prev_idle: u64,
+        #[case] prev_total: u64,
+        #[case] current_idle: u64,
+        #[case] current_total: u64,
+        #[case] expected: Option<f64>,
+    ) {
+        let previous = ticks(prev_idle, prev_total);
+        let current = ticks(current_idle, current_total);
+        check!(percent_between(&previous, &current) == expected);
     }
 }

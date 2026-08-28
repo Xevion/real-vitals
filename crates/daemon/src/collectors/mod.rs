@@ -68,48 +68,51 @@ pub async fn with_vitals(ctx: &CollectorContext, f: impl AsyncFnOnce(InterfaceRe
 #[cfg(test)]
 mod tests {
     use assert2::check;
+    use rstest::rstest;
 
     use super::*;
 
-    #[test]
-    fn capacity_covers_the_retention_window() {
-        check!(buffer_capacity(60, 100) == 600);
-        check!(buffer_capacity(1800, 5000) == 360);
+    #[rstest]
+    #[case::cpu_every_100ms_for_a_minute(60, 100, 600)]
+    #[case::disk_capacity_every_5s_for_half_an_hour(1800, 5000, 360)]
+    #[case::no_retention_still_holds_one_sample(0, 100, 1)]
+    #[case::an_interval_of_zero_reads_as_one_millisecond(60, 0, 60_000)]
+    fn capacity_covers_the_retention_window(
+        #[case] retention_secs: u64,
+        #[case] interval_ms: u64,
+        #[case] expected: usize,
+    ) {
+        check!(buffer_capacity(retention_secs, interval_ms) == expected);
     }
 
-    #[test]
-    fn capacity_holds_at_least_one_sample() {
-        check!(buffer_capacity(0, 100) == 1);
-        check!(buffer_capacity(60, 0) == 60_000);
+    #[rstest]
+    #[case::nothing_published_yet(None, 0.0, 1000.0, true)]
+    #[case::a_rise_that_reaches_the_threshold(Some(10.0), 11.0, 1.0, true)]
+    #[case::a_fall_that_reaches_the_threshold(Some(10.0), 9.0, 1.0, true)]
+    #[case::movement_under_the_threshold(Some(10.0), 10.5, 1.0, false)]
+    #[case::no_movement_at_all(Some(10.0), 10.0, 1.0, false)]
+    fn a_reading_is_published_once_it_has_moved_far_enough(
+        #[case] last: Option<f64>,
+        #[case] new: f64,
+        #[case] threshold: f64,
+        #[case] expected: bool,
+    ) {
+        check!(crossed_threshold(last, new, threshold) == expected);
     }
 
-    #[test]
-    fn a_first_reading_always_crosses() {
-        check!(crossed_threshold(None, 0.0, 1000.0));
-    }
-
-    #[test]
-    fn a_reading_crosses_in_either_direction_at_the_threshold() {
-        check!(crossed_threshold(Some(10.0), 11.0, 1.0));
-        check!(crossed_threshold(Some(10.0), 9.0, 1.0));
-        check!(!crossed_threshold(Some(10.0), 10.5, 1.0));
-    }
-
-    #[test]
-    fn rate_divides_the_delta_by_the_time_it_took() {
-        check!(bytes_per_sec(1_000, 3_000, 1.0) == 2_000);
-        check!(bytes_per_sec(1_000, 3_000, 0.5) == 4_000);
-        check!(bytes_per_sec(1_000, 1_000, 2.0) == 0);
-    }
-
-    #[test]
-    fn a_counter_that_went_backwards_reads_as_idle() {
-        check!(bytes_per_sec(5_000, 12, 1.0) == 0);
-    }
-
-    #[test]
-    fn a_frame_with_no_time_in_it_reads_as_idle() {
-        check!(bytes_per_sec(0, 5_000, 0.0) == 0);
-        check!(bytes_per_sec(0, 5_000, -1.0) == 0);
+    #[rstest]
+    #[case::two_kilobytes_in_a_second(1_000, 3_000, 1.0, 2_000)]
+    #[case::half_a_second_reads_as_twice_the_rate(1_000, 3_000, 0.5, 4_000)]
+    #[case::an_idle_link(1_000, 1_000, 2.0, 0)]
+    #[case::a_counter_that_reset_under_us(5_000, 12, 1.0, 0)]
+    #[case::a_frame_with_no_time_in_it(0, 5_000, 0.0, 0)]
+    #[case::a_frame_that_went_backwards(0, 5_000, -1.0, 0)]
+    fn a_rate_is_the_delta_over_the_time_it_took(
+        #[case] prev: u64,
+        #[case] current: u64,
+        #[case] elapsed_secs: f64,
+        #[case] expected: u64,
+    ) {
+        check!(bytes_per_sec(prev, current, elapsed_secs) == expected);
     }
 }

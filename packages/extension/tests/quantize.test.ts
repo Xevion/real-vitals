@@ -36,10 +36,13 @@ describe("splitBytes", () => {
 });
 
 describe("BytesQuantizer", () => {
-	it("spends the configured significant figures on the mantissa", () => {
-		expect(PANEL_BYTES.band(1.5 * KIB).text).toBe(" 1.5K");
-		expect(DETAIL_BYTES.band(1.5 * KIB).text).toBe("1.50 KiB");
-		expect(DETAIL_BYTES.band(GIB).text).toBe("1.00 GiB");
+	it.each([
+		{ name: "two figures, compact units", quantizer: PANEL_BYTES, value: 1.5 * KIB, text: " 1.5K" },
+		{ name: "three figures, spelled out", quantizer: DETAIL_BYTES, value: 1.5 * KIB, text: "1.50 KiB" },
+		{ name: "a whole unit at three figures", quantizer: DETAIL_BYTES, value: GIB, text: "1.00 GiB" },
+		{ name: "a suffixed rate", quantizer: DETAIL_RATE, value: 2 * MIB, text: "2.00 MiB/s" },
+	])("spends its significant figures on the mantissa: $name", ({ quantizer, value, text }) => {
+		expect(quantizer.band(value).text).toBe(text);
 	});
 
 	it("counts whole bytes below one kibibyte", () => {
@@ -52,25 +55,31 @@ describe("BytesQuantizer", () => {
 		expect(PANEL_BYTES.band(9.97 * KIB).text).toBe("  10K");
 	});
 
-	it("appends the configured suffix", () => {
-		expect(DETAIL_RATE.band(2 * MIB).text).toBe("2.00 MiB/s");
+	it.each([
+		{ name: "nothing", value: 0 },
+		{ name: "raw bytes", value: 900 },
+		{ name: "one decimal place", value: 5 * KIB },
+		{ name: "two whole digits", value: 12 * MIB },
+		{ name: "three whole digits", value: 300 * GIB },
+	])("holds its column at $name", ({ value }) => {
+		expect(PANEL_BYTES.band(value).text).toHaveLength(5);
 	});
 
-	it("pads to the requested column width", () => {
-		const values = [0, 900, 5 * KIB, 12 * MIB, 300 * GIB];
-		for (const value of values) {
-			expect(PANEL_BYTES.band(value).text).toHaveLength(5);
-		}
-	});
-
-	it("returns a band that contains the value it rendered", () => {
-		const values = [0, 1, 999, KIB, 1500, 9.97 * KIB, 100 * KIB, 1023 * MIB, 7.77 * GIB];
+	it.each([
+		{ name: "nothing", value: 0 },
+		{ name: "a single byte", value: 1 },
+		{ name: "just under a unit", value: 999 },
+		{ name: "exactly one unit", value: KIB },
+		{ name: "a value between steps", value: 1500 },
+		{ name: "a value that rounds into the coarser step", value: 9.97 * KIB },
+		{ name: "a round hundred", value: 100 * KIB },
+		{ name: "just under a unit boundary", value: 1023 * MIB },
+		{ name: "a ragged size", value: 7.77 * GIB },
+	])("renders $name inside a band that contains it", ({ value }) => {
 		for (const quantizer of [PANEL_BYTES, DETAIL_BYTES]) {
-			for (const value of values) {
-				const band = quantizer.band(value);
-				expect(band.lo).toBeLessThanOrEqual(value);
-				expect(band.hi).toBeGreaterThanOrEqual(value);
-			}
+			const band = quantizer.band(value);
+			expect(band.lo).toBeLessThanOrEqual(value);
+			expect(band.hi).toBeGreaterThanOrEqual(value);
 		}
 	});
 

@@ -160,8 +160,16 @@ pub fn load(path: &Path) -> Result<Config, Box<figment::Error>> {
 #[cfg(test)]
 mod tests {
     use assert2::check;
+    use rstest::{fixture, rstest};
+    use tempfile::TempDir;
 
     use super::*;
+
+    /// A config directory that outlives the test body but not the test.
+    #[fixture]
+    fn dir() -> TempDir {
+        tempfile::tempdir().expect("a temp dir")
+    }
 
     /// The example is the documented reference for every tunable, so a key that
     /// no longer deserializes should fail here rather than in a user's config.
@@ -176,18 +184,17 @@ mod tests {
         check!(cfg.cpu.interval_ms == 100);
     }
 
-    fn write_config(body: &str) -> (tempfile::TempDir, PathBuf) {
-        let dir = tempfile::tempdir().expect("a temp dir");
+    fn write_config(dir: &TempDir, body: &str) -> PathBuf {
         let path = dir.path().join("config.toml");
         std::fs::write(&path, body).expect("the config is written");
-        (dir, path)
+        path
     }
 
     /// Config is hand-edited and hot-reloaded, so a file naming one tunable has
     /// to leave every other one at its default rather than zeroing it.
-    #[test]
-    fn a_partial_file_leaves_the_rest_at_their_defaults() {
-        let (_dir, path) = write_config("[cpu]\ninterval_ms = 500\n");
+    #[rstest]
+    fn a_partial_file_leaves_the_rest_at_their_defaults(dir: TempDir) {
+        let path = write_config(&dir, "[cpu]\ninterval_ms = 500\n");
         let cfg = load(&path).expect("a partial config parses");
 
         check!(cfg.cpu.interval_ms == 500);
@@ -196,18 +203,18 @@ mod tests {
         check!(cfg.disk.capacity_interval_secs == DiskConfig::default().capacity_interval_secs);
     }
 
-    #[test]
-    fn a_missing_file_is_the_default_configuration() {
-        let dir = tempfile::tempdir().expect("a temp dir");
+    #[rstest]
+    fn a_missing_file_is_the_default_configuration(dir: TempDir) {
         let cfg = load(&dir.path().join("absent.toml")).expect("an absent config is not an error");
 
         check!(cfg.cpu.interval_ms == CpuConfig::default().interval_ms);
         check!(cfg.network.mode == NetworkMode::Auto);
     }
 
-    #[test]
-    fn modes_and_labels_come_through_as_written() {
-        let (_dir, path) = write_config(
+    #[rstest]
+    fn modes_and_labels_come_through_as_written(dir: TempDir) {
+        let path = write_config(
+            &dir,
             "[network]\nmode = \"allowlist\"\ninterfaces = [\"eno1\"]\n\n[network.labels]\neno1 = \"Desk\"\n\n[disk]\nmode = \"explicit\"\nmounts = [\"/\"]\ndisplay = \"percent\"\n",
         );
         let cfg = load(&path).expect("a full config parses");
@@ -219,9 +226,13 @@ mod tests {
         check!(cfg.disk.display == DiskDisplay::Percent);
     }
 
-    #[test]
-    fn a_malformed_file_is_an_error_rather_than_a_silent_default() {
-        let (_dir, path) = write_config("[cpu]\ninterval_ms = \"every so often\"\n");
+    #[rstest]
+    #[case::a_string_where_a_number_belongs("[cpu]\ninterval_ms = \"every so often\"\n")]
+    #[case::an_unknown_display_mode("[disk]\ndisplay = \"terabytes\"\n")]
+    #[case::an_unknown_network_mode("[network]\nmode = \"everything\"\n")]
+    #[case::not_toml_at_all("{ cpu: 100 }\n")]
+    fn a_malformed_file_is_an_error_rather_than_a_silent_default(dir: TempDir, #[case] body: &str) {
+        let path = write_config(&dir, body);
         check!(load(&path).is_err());
     }
 }

@@ -35,14 +35,18 @@ describe("isDarkSurface", () => {
 		expect(isDarkSurface(actor)).toBe(true);
 	});
 
-	it("reads a painted background by its luminance", () => {
-		const light = new FakeActor();
-		light.themeColor = { red: 250, green: 250, blue: 250, alpha: 255 };
-		expect(isDarkSurface(light)).toBe(false);
-
-		const dark = new FakeActor();
-		dark.themeColor = { red: 20, green: 20, blue: 24, alpha: 255 };
-		expect(isDarkSurface(dark)).toBe(true);
+	it.each([
+		{ name: "a white popup", red: 250, green: 250, blue: 250, dark: false },
+		{ name: "the default dark shell", red: 20, green: 20, blue: 24, dark: true },
+		{ name: "a mid grey either side of the line", red: 130, green: 130, blue: 130, dark: false },
+		// Green carries most of the luminance and blue almost none, so the same
+		// intensity reads light in one channel and dark in the other.
+		{ name: "a bright green", red: 0, green: 230, blue: 0, dark: false },
+		{ name: "a bright blue", red: 0, green: 0, blue: 230, dark: true },
+	])("reads $name by its luminance", ({ red, green, blue, dark }) => {
+		const actor = new FakeActor();
+		actor.themeColor = { red, green, blue, alpha: 255 };
+		expect(isDarkSurface(actor)).toBe(dark);
 	});
 });
 

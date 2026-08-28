@@ -104,15 +104,18 @@ describe("PanelGroup", () => {
 		expect(group.actor.children).toHaveLength(4);
 	});
 
-	it("hit-tests against its on-screen allocation", () => {
+	it.each([
+		{ name: "just left of the group", x: 99, inside: false },
+		{ name: "its leading edge", x: 100, inside: true },
+		{ name: "the middle", x: 120, inside: true },
+		{ name: "its last pixel", x: 139, inside: true },
+		{ name: "the first pixel of the next group", x: 140, inside: false },
+	])("hit-tests $name against its allocation", ({ x, inside }) => {
 		const group = new PanelGroup("cpu", "cpu-symbolic");
 		group.actor.position = [100, 0];
 		group.actor.transformedSize = [40, 20];
 
-		expect(group.containsX(99)).toBe(false);
-		expect(group.containsX(100)).toBe(true);
-		expect(group.containsX(139)).toBe(true);
-		expect(group.containsX(140)).toBe(false);
+		expect(group.containsX(x)).toBe(inside);
 	});
 
 	it("shows the tooltip once the pointer has rested, and hides it on leave", () => {

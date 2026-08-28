@@ -84,71 +84,68 @@ impl HistoryStore {
 #[cfg(test)]
 mod tests {
     use assert2::check;
+    use rstest::{fixture, rstest};
 
     use super::*;
 
-    #[test]
-    fn ring_buffer_evicts_oldest_past_capacity() {
-        let mut store = HistoryStore::new();
-        for i in 0..5 {
-            store.push("cpu", "total", i as f64, 3);
-        }
-        let values: Vec<f64> = store
-            .get("cpu", "total")
+    #[fixture]
+    fn store() -> HistoryStore {
+        HistoryStore::new()
+    }
+
+    fn values(store: &HistoryStore, category: &str, key: &str) -> Vec<f64> {
+        store
+            .get(category, key)
             .into_iter()
-            .map(|(_, v)| v)
-            .collect();
-        check!(values == vec![2.0, 3.0, 4.0]);
+            .map(|(_, value)| value)
+            .collect()
     }
 
-    #[test]
-    fn missing_key_returns_empty() {
-        let store = HistoryStore::new();
+    #[rstest]
+    #[case::room_to_spare(10, vec![0.0, 1.0, 2.0, 3.0, 4.0])]
+    #[case::exactly_full(5, vec![0.0, 1.0, 2.0, 3.0, 4.0])]
+    #[case::the_oldest_fall_out(3, vec![2.0, 3.0, 4.0])]
+    #[case::a_capacity_of_zero_still_holds_one(0, vec![4.0])]
+    fn a_buffer_keeps_its_newest_samples(
+        mut store: HistoryStore,
+        #[case] capacity: usize,
+        #[case] expected: Vec<f64>,
+    ) {
+        for i in 0..5 {
+            store.push("cpu", "total", f64::from(i), capacity);
+        }
+        check!(values(&store, "cpu", "total") == expected);
+    }
+
+    #[rstest]
+    fn a_key_that_was_never_pushed_reads_as_empty(store: HistoryStore) {
         check!(store.get("cpu", "total").is_empty());
-    }
-
-    #[test]
-    fn remove_drops_buffer() {
-        let mut store = HistoryStore::new();
-        store.push("disk_capacity", "/", 1.0, 4);
-        store.remove("disk_capacity", "/");
-        check!(store.get("disk_capacity", "/").is_empty());
     }
 
     /// Capacity is read once, when the buffer is created. A config reload that
     /// widens retention only takes effect for keys that appear after it.
-    #[test]
-    fn a_later_capacity_does_not_resize_an_existing_buffer() {
-        let mut store = HistoryStore::new();
+    #[rstest]
+    fn a_later_capacity_does_not_resize_an_existing_buffer(mut store: HistoryStore) {
         store.push("cpu", "total", 0.0, 2);
         for i in 1..5 {
-            store.push("cpu", "total", i as f64, 100);
+            store.push("cpu", "total", f64::from(i), 100);
         }
         check!(store.get("cpu", "total").len() == 2);
     }
 
-    #[test]
-    fn keys_and_categories_are_separate_namespaces() {
-        let mut store = HistoryStore::new();
+    #[rstest]
+    fn keys_and_categories_are_separate_namespaces(mut store: HistoryStore) {
         store.push("net_rx", "wlan0", 1.0, 4);
         store.push("net_tx", "wlan0", 2.0, 4);
         store.push("net_rx", "eth0", 3.0, 4);
 
-        let values = |category, key| -> Vec<f64> {
-            store
-                .get(category, key)
-                .into_iter()
-                .map(|(_, v)| v)
-                .collect()
-        };
-        check!(values("net_rx", "wlan0") == vec![1.0]);
-        check!(values("net_tx", "wlan0") == vec![2.0]);
-        check!(values("net_rx", "eth0") == vec![3.0]);
+        check!(values(&store, "net_rx", "wlan0") == vec![1.0]);
+        check!(values(&store, "net_tx", "wlan0") == vec![2.0]);
+        check!(values(&store, "net_rx", "eth0") == vec![3.0]);
     }
 
-    #[test]
-    fn removing_one_key_leaves_the_rest_of_its_category() {
-        let mut store = HistoryStore::new();
+    #[rstest]
+    fn removing_one_key_leaves_the_rest_of_its_category(mut store: HistoryStore) {
         store.push("net_rx", "wlan0", 1.0, 4);
         store.push("net_rx", "eth0", 2.0, 4);
         store.remove("net_rx", "eth0");
@@ -157,11 +154,18 @@ mod tests {
         check!(store.get("net_rx", "eth0").is_empty());
     }
 
+    #[rstest]
+    fn removing_a_key_that_is_not_there_is_harmless(mut store: HistoryStore) {
+        store.remove("net_rx", "eth0");
+        store.push("net_rx", "eth0", 1.0, 4);
+        store.remove("disk_capacity", "/");
+        check!(store.get("net_rx", "eth0").len() == 1);
+    }
+
     /// Samples carry a millisecond stamp so a plot plots against time; a whole
     /// second would collapse ten samples from a 100ms collector onto one point.
-    #[test]
-    fn samples_are_stamped_in_the_order_they_arrived() {
-        let mut store = HistoryStore::new();
+    #[rstest]
+    fn samples_are_stamped_in_the_order_they_arrived(mut store: HistoryStore) {
         store.push("cpu", "total", 1.0, 4);
         store.push("cpu", "total", 2.0, 4);
 

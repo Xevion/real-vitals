@@ -17,10 +17,17 @@ describe("niceCeiling", () => {
 		expect(niceCeiling(KIB)).toBe(KIB);
 	});
 
-	it("never crops the value it was given", () => {
-		for (const value of [0, 1, 7, 999, KIB, 100 * KIB, 3.3 * MIB, 900 * MIB]) {
-			expect(niceCeiling(value)).toBeGreaterThanOrEqual(value);
-		}
+	it.each([
+		{ name: "nothing", value: 0 },
+		{ name: "a single byte", value: 1 },
+		{ name: "a value between steps", value: 7 },
+		{ name: "just under a unit", value: 999 },
+		{ name: "exactly one unit", value: KIB },
+		{ name: "a round hundred", value: 100 * KIB },
+		{ name: "a ragged rate", value: 3.3 * MIB },
+		{ name: "just under the next unit", value: 900 * MIB },
+	])("never crops $name", ({ value }) => {
+		expect(niceCeiling(value)).toBeGreaterThanOrEqual(value);
 	});
 
 	it("floors at one, so an empty plot does not collapse", () => {
@@ -40,10 +47,16 @@ describe("niceBelow", () => {
 		expect(niceBelow(KIB)).toBe(500);
 	});
 
-	it("always lands strictly under the ceiling", () => {
-		for (const ceiling of [1, 5, KIB, 2 * KIB, 500 * KIB, MIB, 5 * MIB]) {
-			expect(niceBelow(ceiling)).toBeLessThan(ceiling);
-		}
+	it.each([
+		{ name: "the smallest ceiling there is", ceiling: 1 },
+		{ name: "a step inside the first unit", ceiling: 5 },
+		{ name: "the bottom of a unit", ceiling: KIB },
+		{ name: "the second step of a unit", ceiling: 2 * KIB },
+		{ name: "the top step of a unit", ceiling: 500 * KIB },
+		{ name: "a whole unit up", ceiling: MIB },
+		{ name: "a busy link's ceiling", ceiling: 5 * MIB },
+	])("lands strictly under $name", ({ ceiling }) => {
+		expect(niceBelow(ceiling)).toBeLessThan(ceiling);
 	});
 });
 

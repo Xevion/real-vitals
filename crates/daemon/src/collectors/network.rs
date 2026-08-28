@@ -312,9 +312,11 @@ pub async fn run(mut ctx: CollectorContext) {
 #[cfg(test)]
 mod tests {
     use assert2::check;
+    use rstest::{fixture, rstest};
 
     use super::*;
 
+    #[fixture]
     fn cfg_auto() -> NetworkConfig {
         NetworkConfig {
             mode: NetworkMode::Auto,
@@ -322,46 +324,71 @@ mod tests {
         }
     }
 
-    #[test]
-    fn auto_mode_excludes_virtual_interfaces() {
-        let cfg = cfg_auto();
-        check!(!passes_filter("lo", &cfg));
-        check!(!passes_filter("docker0", &cfg));
-        check!(!passes_filter("veth3f2a1b", &cfg));
-        check!(!passes_filter("br-9a8b7c", &cfg));
-    }
-
-    #[test]
-    fn auto_mode_includes_physical_interfaces() {
-        let cfg = cfg_auto();
-        check!(passes_filter("eno1", &cfg));
-        check!(passes_filter("wlan0", &cfg));
-    }
-
-    #[test]
-    fn classify_maps_overlay_drivers_and_honours_overrides() {
-        let mut cfg = cfg_auto();
-        check!(classify("tailscale0", &cfg) == "Tailscale");
-        check!(classify("wg0", &cfg) == "WireGuard");
-
-        cfg.labels
-            .insert("tailscale0".to_string(), "Tailnet".to_string());
-        check!(classify("tailscale0", &cfg) == "Tailnet");
-    }
-
-    #[test]
-    fn classify_falls_back_to_the_kernel_name() {
-        check!(classify("nonexistent0", &cfg_auto()) == "nonexistent0");
-    }
-
-    #[test]
-    fn allowlist_mode_only_includes_named_interfaces() {
-        let cfg = NetworkConfig {
+    #[fixture]
+    fn cfg_allowlist() -> NetworkConfig {
+        NetworkConfig {
             mode: NetworkMode::Allowlist,
             interfaces: vec!["eno1".to_string()],
             ..Default::default()
-        };
-        check!(passes_filter("eno1", &cfg));
-        check!(!passes_filter("wlan0", &cfg));
+        }
+    }
+
+    /// Docker's bridges and veth pairs double every byte the host already
+    /// counted, which is what made the old extension's throughput wrong.
+    #[rstest]
+    #[case::loopback("lo", false)]
+    #[case::docker_bridge("docker0", false)]
+    #[case::veth_pair("veth3f2a1b", false)]
+    #[case::compose_bridge("br-9a8b7c", false)]
+    #[case::libvirt_bridge("virbr0", false)]
+    #[case::a_tun_device("tun0", false)]
+    #[case::ethernet("eno1", true)]
+    #[case::wireless("wlan0", true)]
+    fn auto_mode_keeps_physical_links_and_drops_virtual_ones(
+        cfg_auto: NetworkConfig,
+        #[case] name: &str,
+        #[case] expected: bool,
+    ) {
+        check!(passes_filter(name, &cfg_auto) == expected);
+    }
+
+    #[rstest]
+    #[case::the_named_interface("eno1", true)]
+    #[case::a_physical_interface_not_named("wlan0", false)]
+    #[case::a_virtual_interface_not_named("docker0", false)]
+    fn allowlist_mode_only_includes_named_interfaces(
+        cfg_allowlist: NetworkConfig,
+        #[case] name: &str,
+        #[case] expected: bool,
+    ) {
+        check!(passes_filter(name, &cfg_allowlist) == expected);
+    }
+
+    #[rstest]
+    #[case::tailscale("tailscale0", "Tailscale")]
+    #[case::zerotier("ztabc123", "ZeroTier")]
+    #[case::wireguard("wg0", "WireGuard")]
+    #[case::protonvpn("proton0", "ProtonVPN")]
+    #[case::nordvpn("nordlynx", "NordVPN")]
+    #[case::nothing_known_keeps_the_kernel_name("nonexistent0", "nonexistent0")]
+    fn an_interface_is_named_after_the_driver_behind_it(
+        cfg_auto: NetworkConfig,
+        #[case] name: &str,
+        #[case] expected: &str,
+    ) {
+        check!(classify(name, &cfg_auto) == expected);
+    }
+
+    #[rstest]
+    #[case::over_a_known_driver("tailscale0")]
+    #[case::over_the_kernel_name("nonexistent0")]
+    fn a_configured_label_wins_over_the_daemon_classification(
+        mut cfg_auto: NetworkConfig,
+        #[case] name: &str,
+    ) {
+        cfg_auto
+            .labels
+            .insert(name.to_string(), "Tailnet".to_string());
+        check!(classify(name, &cfg_auto) == "Tailnet");
     }
 }

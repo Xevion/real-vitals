@@ -389,69 +389,9 @@ pub async fn run_throughput(mut ctx: CollectorContext) {
 #[cfg(test)]
 mod tests {
     use assert2::check;
+    use rstest::{fixture, rstest};
 
     use super::*;
-
-    #[test]
-    fn strips_nvme_partition_suffix() {
-        check!(strip_partition_suffix("nvme0n1p2") == "nvme0n1");
-        check!(strip_partition_suffix("nvme0n1") == "nvme0n1");
-    }
-
-    #[test]
-    fn strips_sd_partition_suffix() {
-        check!(strip_partition_suffix("sda1") == "sda");
-        check!(strip_partition_suffix("vda2") == "vda");
-    }
-
-    #[test]
-    fn unescapes_udev_hex_sequences() {
-        check!(unescape_udev("Storage") == "Storage");
-        check!(unescape_udev(r"My\x20Disk") == "My Disk");
-        check!(unescape_udev(r"a\x2db") == "a-b");
-    }
-
-    #[test]
-    fn labels_fall_back_through_config_then_mount_segment() {
-        let mut cfg = DiskConfig::default();
-        let labels = HashMap::new();
-        let storage = MountEntry {
-            mount_point: "/mnt/storage".to_string(),
-            device: "/dev/does-not-exist".to_string(),
-        };
-        let root = MountEntry {
-            mount_point: "/".to_string(),
-            device: "/dev/does-not-exist".to_string(),
-        };
-
-        check!(resolve_label(&cfg, &root, &labels) == ROOT_LABEL);
-        check!(resolve_label(&cfg, &storage, &labels) == "storage");
-
-        cfg.labels
-            .insert("/mnt/storage".to_string(), "Bulk".to_string());
-        check!(resolve_label(&cfg, &storage, &labels) == "Bulk");
-    }
-
-    #[test]
-    fn leaves_device_mapper_and_loop_unchanged() {
-        check!(strip_partition_suffix("dm-0") == "dm-0");
-        check!(strip_partition_suffix("loop3") == "loop3");
-    }
-
-    /// An SD card or eMMC device ends in a digit of its own, so its partitions
-    /// are `p`-separated the way NVMe's are.
-    #[test]
-    fn strips_mmc_partition_suffix() {
-        check!(strip_partition_suffix("mmcblk0p1") == "mmcblk0");
-        check!(strip_partition_suffix("mmcblk0") == "mmcblk0");
-        check!(strip_partition_suffix("mmcblk1p12") == "mmcblk1");
-    }
-
-    #[test]
-    fn leaves_a_whole_disk_alone() {
-        check!(strip_partition_suffix("sda") == "sda");
-        check!(strip_partition_suffix("nvme0n1p2") == "nvme0n1");
-    }
 
     const MOUNTS: &str = concat!(
         "/dev/nvme0n1p2 / ext4 rw,relatime 0 0\n",
@@ -462,9 +402,75 @@ mod tests {
         "malformed-line\n",
     );
 
-    #[test]
-    fn reads_a_mount_line_and_skips_what_is_not_one() {
-        let mounts = parse_mounts(MOUNTS);
+    #[fixture]
+    fn mounts() -> Vec<(String, String, String)> {
+        parse_mounts(MOUNTS)
+    }
+
+    fn mount_points(entries: Vec<MountEntry>) -> Vec<String> {
+        entries.into_iter().map(|entry| entry.mount_point).collect()
+    }
+
+    fn entry(mount_point: &str) -> MountEntry {
+        MountEntry {
+            mount_point: mount_point.to_string(),
+            device: "/dev/does-not-exist".to_string(),
+        }
+    }
+
+    #[rstest]
+    #[case::an_nvme_partition("nvme0n1p2", "nvme0n1")]
+    #[case::a_whole_nvme_device("nvme0n1", "nvme0n1")]
+    #[case::a_sata_partition("sda1", "sda")]
+    #[case::a_virtio_partition("vda2", "vda")]
+    #[case::a_whole_sata_device("sda", "sda")]
+    #[case::an_mmc_partition("mmcblk0p1", "mmcblk0")]
+    #[case::a_two_digit_mmc_partition("mmcblk1p12", "mmcblk1")]
+    #[case::a_whole_mmc_device("mmcblk0", "mmcblk0")]
+    #[case::device_mapper("dm-0", "dm-0")]
+    #[case::a_loop_device("loop3", "loop3")]
+    #[case::a_raid_array("md0", "md0")]
+    fn a_partition_resolves_to_the_device_diskstats_keys_it_under(
+        #[case] name: &str,
+        #[case] expected: &str,
+    ) {
+        check!(strip_partition_suffix(name) == expected);
+    }
+
+    #[rstest]
+    #[case::plain("Storage", "Storage")]
+    #[case::an_escaped_space(r"My\x20Disk", "My Disk")]
+    #[case::an_escaped_dash(r"a\x2db", "a-b")]
+    #[case::a_trailing_backslash(r"Disk\", r"Disk\")]
+    #[case::an_incomplete_escape(r"Disk\x2", r"Disk\x2")]
+    fn reads_a_volume_label_through_udev_escaping(#[case] name: &str, #[case] expected: &str) {
+        check!(unescape_udev(name) == expected);
+    }
+
+    #[rstest]
+    #[case::root("/", ROOT_LABEL)]
+    #[case::a_named_mount("/mnt/storage", "storage")]
+    #[case::a_trailing_slash("/mnt/storage/", "storage")]
+    fn a_label_falls_back_to_the_last_segment_of_the_mount_point(
+        #[case] mount_point: &str,
+        #[case] expected: &str,
+    ) {
+        let cfg = DiskConfig::default();
+        check!(resolve_label(&cfg, &entry(mount_point), &HashMap::new()) == expected);
+    }
+
+    #[rstest]
+    #[case::over_a_named_mount("/mnt/storage")]
+    #[case::over_root("/")]
+    fn a_configured_label_wins_over_every_other_source(#[case] mount_point: &str) {
+        let mut cfg = DiskConfig::default();
+        cfg.labels
+            .insert(mount_point.to_string(), "Bulk".to_string());
+        check!(resolve_label(&cfg, &entry(mount_point), &HashMap::new()) == "Bulk");
+    }
+
+    #[rstest]
+    fn reads_a_mount_line_and_skips_what_is_not_one(mounts: Vec<(String, String, String)>) {
         check!(mounts.len() == 5);
         check!(
             mounts[0]
@@ -476,40 +482,30 @@ mod tests {
         );
     }
 
-    #[test]
-    fn auto_mode_keeps_real_volumes_and_drops_the_kernel_ones() {
-        let cfg = DiskConfig::default();
-        let selected: Vec<String> = select_mounts(parse_mounts(MOUNTS), &cfg)
-            .into_iter()
-            .map(|entry| entry.mount_point)
-            .collect();
+    /// The overlay mounts a container leaves behind are what made the old
+    /// extension's disk list unreadable, so they have to stay out.
+    #[rstest]
+    fn auto_mode_keeps_real_volumes_and_drops_the_kernel_ones(
+        mounts: Vec<(String, String, String)>,
+    ) {
+        let selected = mount_points(select_mounts(mounts, &DiskConfig::default()));
         check!(selected == vec!["/".to_string(), "/mnt/storage".to_string()]);
     }
 
-    /// The overlay mounts a container leaves behind are what made the old
-    /// extension's disk list unreadable, so they have to stay out.
-    #[test]
-    fn auto_mode_drops_container_overlays() {
-        let selected = select_mounts(parse_mounts(MOUNTS), &DiskConfig::default());
-        check!(
-            !selected
-                .iter()
-                .any(|entry| entry.mount_point.contains("docker"))
-        );
-    }
-
-    #[test]
-    fn explicit_mode_takes_only_what_it_was_named() {
+    #[rstest]
+    #[case::a_virtual_filesystem("/run")]
+    #[case::a_container_overlay("/var/lib/docker/overlay2/abc/merged")]
+    #[case::a_kernel_filesystem("/proc")]
+    fn explicit_mode_takes_anything_it_was_named(
+        mounts: Vec<(String, String, String)>,
+        #[case] mount_point: &str,
+    ) {
         let cfg = DiskConfig {
             mode: DiskMode::Explicit,
-            mounts: vec!["/run".to_string()],
+            mounts: vec![mount_point.to_string()],
             ..Default::default()
         };
-        let selected: Vec<String> = select_mounts(parse_mounts(MOUNTS), &cfg)
-            .into_iter()
-            .map(|entry| entry.mount_point)
-            .collect();
-        check!(selected == vec!["/run".to_string()]);
+        check!(mount_points(select_mounts(mounts, &cfg)) == vec![mount_point.to_string()]);
     }
 
     #[test]
@@ -522,9 +518,11 @@ mod tests {
         check!(stats.get("sda") == Some(&10));
     }
 
-    #[test]
-    fn skips_a_diskstats_line_it_cannot_use() {
-        let stats = parse_diskstats_sectors("259 0 nvme0n1 100 0 4000\n\n");
-        check!(stats.is_empty());
+    #[rstest]
+    #[case::too_few_fields("259 0 nvme0n1 100 0 4000\n")]
+    #[case::a_blank_line("\n")]
+    #[case::nothing_at_all("")]
+    fn skips_a_diskstats_line_it_cannot_use(#[case] content: &str) {
+        check!(parse_diskstats_sectors(content).is_empty());
     }
 }

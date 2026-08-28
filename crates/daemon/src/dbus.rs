@@ -210,41 +210,54 @@ impl Vitals {
 #[cfg(test)]
 mod tests {
     use assert2::check;
+    use rstest::{fixture, rstest};
 
     use super::*;
+    use crate::config::DiskDisplay;
 
-    /// Every category the extension can ask GetHistory for needs a window, or a
-    /// plot silently falls back to a window the buffer does not actually hold.
-    #[test]
-    fn every_history_category_reports_its_retention() {
+    /// Each retention distinct, so a window that reads from the wrong collector
+    /// shows up as the wrong number rather than coincidentally matching.
+    #[fixture]
+    fn cfg() -> Config {
         let mut cfg = Config::default();
         cfg.cpu.history_retention_secs = 30;
         cfg.memory.history_retention_secs = 45;
         cfg.network.history_retention_secs = 90;
         cfg.disk.capacity_retention_secs = 3600;
         cfg.disk.throughput_retention_secs = 120;
-
-        let windows = history_windows(&cfg);
-        check!(windows.len() == 6);
-        check!(windows["cpu"] == 30);
-        check!(windows["memory"] == 45);
-        check!(windows["disk_capacity"] == 3600);
-        check!(windows["disk_throughput"] == 120);
+        cfg
     }
 
-    /// Both directions come off one collector, so they share its retention.
-    #[test]
-    fn the_two_network_directions_share_a_window() {
-        let cfg = Config::default();
-        let windows = history_windows(&cfg);
-        check!(windows["net_rx"] == cfg.network.history_retention_secs);
-        check!(windows["net_tx"] == cfg.network.history_retention_secs);
+    /// Every category the extension can ask GetHistory for needs a window, or a
+    /// plot silently falls back to a window the buffer does not actually hold.
+    #[rstest]
+    #[case::cpu("cpu", 30)]
+    #[case::memory("memory", 45)]
+    #[case::download("net_rx", 90)]
+    #[case::upload("net_tx", 90)]
+    #[case::disk_capacity("disk_capacity", 3600)]
+    #[case::disk_throughput("disk_throughput", 120)]
+    fn every_history_category_reports_its_own_retention(
+        cfg: Config,
+        #[case] category: &str,
+        #[case] expected: u64,
+    ) {
+        check!(history_windows(&cfg)[category] == expected);
     }
 
-    #[test]
-    fn the_display_mode_crosses_the_bus_as_the_name_the_extension_reads() {
-        check!(config::DiskDisplay::FreeGib.as_str() == "free_gib");
-        check!(config::DiskDisplay::UsedGib.as_str() == "used_gib");
-        check!(config::DiskDisplay::Percent.as_str() == "percent");
+    #[rstest]
+    fn no_category_goes_unreported(cfg: Config) {
+        check!(history_windows(&cfg).len() == 6);
+    }
+
+    #[rstest]
+    #[case::free(DiskDisplay::FreeGib, "free_gib")]
+    #[case::used(DiskDisplay::UsedGib, "used_gib")]
+    #[case::percent(DiskDisplay::Percent, "percent")]
+    fn the_display_mode_crosses_the_bus_as_the_name_the_extension_reads(
+        #[case] display: DiskDisplay,
+        #[case] expected: &str,
+    ) {
+        check!(display.as_str() == expected);
     }
 }
