@@ -4,6 +4,7 @@ const { St, GObject, Clutter } = imports.gi;
 
 const PADDING = 2;
 const CORNER = 4;
+const MIN_SHARE = 0.22;
 
 export type Rgb = [number, number, number];
 export type Rgba = [number, number, number, number];
@@ -28,9 +29,33 @@ function roundedRect(cr: any, x: number, y: number, width: number, height: numbe
 	cr.closePath();
 }
 
+/** Which half of a split plot a series occupies, growing away from the divider. */
+export type PlotSide = "top" | "bottom";
+
 export interface PlotSeries {
 	points: Sample[];
 	rgb: Rgb;
+	/** Set on every series of a mirrored plot; absent means a single full-height axis. */
+	side?: PlotSide;
+}
+
+/** Per-plot vertical mapping, so each half of a split plot fills its own band. */
+interface PlotLayout {
+	plot: PlotSeries;
+	yOf: (v: number) => number;
+	baseY: number;
+}
+
+/**
+ * Height the top half claims. Square-rooting the peaks gives the busier
+ * direction the larger band without letting a burst flatten the quiet one, and
+ * the floor keeps a near-idle half tall enough to still read as a line.
+ */
+function topShare(top: number, bottom: number): number {
+	const a = Math.sqrt(Math.max(0, top));
+	const b = Math.sqrt(Math.max(0, bottom));
+	if (a + b === 0) return 0.5;
+	return Math.min(1 - MIN_SHARE, Math.max(MIN_SHARE, a / (a + b)));
 }
 
 /**
@@ -113,6 +138,45 @@ export const Sparkline: any = GObject.registerClass(
 			return [min, max - min || 1];
 		}
 
+		private peak(side: PlotSide): number {
+			let max = 0;
+			for (const plot of this._plots) {
+				if ((plot.side ?? "top") !== side) continue;
+				for (const point of plot.points) {
+					if (point.v > max) max = point.v;
+				}
+			}
+			return max;
+		}
+
+		/**
+		 * Places each plot against its baseline, and reports where the axis line
+		 * belongs: the bottom edge normally, the divider when the plot is split.
+		 */
+		private layout(usableHeight: number): { entries: PlotLayout[]; axisY: number } {
+			const bottom = PADDING + usableHeight;
+			if (!this._plots.some((plot) => plot.side)) {
+				const [min, range] = this.scale();
+				const yOf = (v: number) => bottom - ((v - min) / range) * usableHeight;
+				return { entries: this._plots.map((plot) => ({ plot, yOf, baseY: bottom })), axisY: bottom };
+			}
+
+			const topPeak = this.peak("top");
+			const bottomPeak = this.peak("bottom");
+			const topHeight = usableHeight * topShare(topPeak, bottomPeak);
+			const bottomHeight = usableHeight - topHeight;
+			const divider = PADDING + topHeight;
+
+			const entries = this._plots.map((plot): PlotLayout => {
+				const down = plot.side === "bottom";
+				const height = down ? bottomHeight : topHeight;
+				const peak = (down ? bottomPeak : topPeak) || 1;
+				const yOf = (v: number) => (down ? divider + (v / peak) * height : divider - (v / peak) * height);
+				return { plot, yOf, baseY: divider };
+			});
+			return { entries, axisY: divider };
+		}
+
 		/**
 		 * Walks one plot's points. The value holds until the next sample, so the
 		 * last one carries out to `rightX` rather than leaving a leading-edge gap.
@@ -153,28 +217,26 @@ export const Sparkline: any = GObject.registerClass(
 			cr.setSourceRGBA(...this._surface);
 			cr.fill();
 
+			const usableWidth = width - PADDING * 2;
+			const usableHeight = height - PADDING * 2;
+			const { entries, axisY } = this.layout(usableHeight);
+
 			cr.setSourceRGBA(...this._axis);
 			cr.setLineWidth(1);
-			cr.moveTo(PADDING, height - PADDING + 0.5);
-			cr.lineTo(width - PADDING, height - PADDING + 0.5);
+			cr.moveTo(PADDING, Math.round(axisY) + 0.5);
+			cr.lineTo(width - PADDING, Math.round(axisY) + 0.5);
 			cr.stroke();
 
-			const now = Date.now();
-			if (this._plots.length === 0) {
+			if (entries.length === 0) {
 				cr.$dispose();
 				return;
 			}
 
-			const [min, range] = this.scale();
-			const usableWidth = width - PADDING * 2;
-			const usableHeight = height - PADDING * 2;
-			const baseY = PADDING + usableHeight;
+			const now = Date.now();
 			const xOf = (t: number) => PADDING + usableWidth * (1 - Math.min(1, (now - t) / this._windowMs));
-			const yOf = (v: number) => baseY - ((v - min) / range) * usableHeight;
-
 			const rightX = PADDING + usableWidth;
 
-			for (const plot of this._plots) {
+			for (const { plot, yOf, baseY } of entries) {
 				const [r, g, b] = plot.rgb;
 				this.trace(cr, plot, xOf, yOf, rightX);
 				cr.lineTo(rightX, baseY);

@@ -114,7 +114,7 @@ export class VitalsMenu {
 		const palette = this.dark ? DARK_PLOT : LIGHT_PLOT;
 		return view.series.map((spec: SeriesSpec): PlotSeries => {
 			if (spec.seed) this.store.seed(spec.id, view.windowSecs, spec.seed);
-			return { points: this.store.get(spec.id)?.points() ?? [], rgb: palette[spec.tone] };
+			return { points: this.store.get(spec.id)?.points() ?? [], rgb: palette[spec.tone], side: spec.side };
 		});
 	}
 

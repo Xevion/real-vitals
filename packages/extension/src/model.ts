@@ -1,4 +1,5 @@
 import type { Quantizer } from "./quantize.ts";
+import type { PlotSide } from "./sparkline.ts";
 
 export type Tone = "neutral" | "down" | "up";
 
@@ -46,6 +47,8 @@ export interface SeriesSpec {
 	id: string;
 	label: string;
 	tone: Tone;
+	/** Set on all of a section's series to mirror them about a shared divider. */
+	side?: PlotSide;
 	/** Daemon history to seed from on first use, when one corresponds. */
 	seed?: { category: string; key: string };
 }

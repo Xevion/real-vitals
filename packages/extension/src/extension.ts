@@ -598,8 +598,8 @@ class RealVitalsIndicator {
 			fraction: null,
 			rows,
 			series: [
-				{ id: "net.rx", label: "↓ Download", tone: "down" },
-				{ id: "net.tx", label: "↑ Upload", tone: "up" },
+				{ id: "net.rx", label: "↓ Download", tone: "down", side: "top" },
+				{ id: "net.tx", label: "↑ Upload", tone: "up", side: "bottom" },
 			],
 			windowSecs: this.windowFor("net_rx", FAST_WINDOW_SECS),
 			zeroBased: true,
